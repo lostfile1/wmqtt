@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=WMQtt
+GenericName=MQTT chat
+Comment=MQTT 5 chat for the Window Maker desktop
+Exec=wmqtt
+Icon=wmqtt
+Categories=Network;Chat;InstantMessaging;
+StartupWMClass=WMQtt
