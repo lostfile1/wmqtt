@@ -262,3 +262,7 @@ unsigned message is not saved.
   the archive: people who are offline longer than a day will not get them.
 - The first connect blocks the window for the length of the TCP handshake.
 - Tested against Mosquitto only.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
