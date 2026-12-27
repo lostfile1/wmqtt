@@ -1,4 +1,7 @@
 wmqtt
+wmqtt-term
+wmqtt-say
 wmqtt-archive
 wmqtt-signup
+wmqtt-admin
 *.o

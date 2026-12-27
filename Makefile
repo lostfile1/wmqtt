@@ -1,30 +1,52 @@
 PREFIX ?= /usr/local
 CFLAGS ?= -O2 -g
 CFLAGS += -std=gnu11 -Wall -Wextra -Wno-format-truncation
-GUI_CFLAGS = $(shell pkg-config --cflags WINGs libmosquitto libcrypto)
-GUI_LIBS = $(shell pkg-config --libs WINGs libmosquitto libcrypto) -lWMaker -lwraster -lX11
+MOSQ_CFLAGS = $(shell pkg-config --cflags libmosquitto)
+MOSQ_LIBS = $(shell pkg-config --libs libmosquitto)
+CORE_LIBS = $(MOSQ_LIBS) $(shell pkg-config --libs libcrypto)
+GUI_CFLAGS = $(shell pkg-config --cflags WINGs) $(MOSQ_CFLAGS)
+GUI_LIBS = $(shell pkg-config --libs WINGs) -lWMaker -lwraster -lX11
+CURSES_LIBS = $(shell pkg-config --libs ncursesw 2>/dev/null || echo -lncursesw)
 
-all: wmqtt wmqtt-archive wmqtt-signup
+PROGRAMS = wmqtt wmqtt-term wmqtt-say wmqtt-archive wmqtt-signup wmqtt-admin
 
-wmqtt: wmqtt.c
-	$(CC) $(CFLAGS) $(GUI_CFLAGS) -o $@ $< $(GUI_LIBS)
+all: $(PROGRAMS)
 
-# the services need no X11 and no crypto: build it alone on a server with
-#   make wmqtt-archive wmqtt-signup
+wmqtt-core.o: wmqtt-core.c wmqtt-core.h
+	$(CC) $(CFLAGS) $(MOSQ_CFLAGS) -c -o $@ wmqtt-core.c
+
+# the Window Maker client
+wmqtt: wmqtt.c wmqtt-core.o wmqtt-core.h
+	$(CC) $(CFLAGS) $(GUI_CFLAGS) -o $@ wmqtt.c wmqtt-core.o $(GUI_LIBS) $(CORE_LIBS)
+
+# the terminal client and the command line tool need no X11:
+#   make wmqtt-term wmqtt-say
+wmqtt-term: wmqtt-term.c wmqtt-core.o wmqtt-core.h
+	$(CC) $(CFLAGS) $(MOSQ_CFLAGS) -o $@ wmqtt-term.c wmqtt-core.o $(CURSES_LIBS) $(CORE_LIBS)
+
+wmqtt-say: wmqtt-say.c wmqtt-core.o wmqtt-core.h
+	$(CC) $(CFLAGS) $(MOSQ_CFLAGS) -o $@ wmqtt-say.c wmqtt-core.o $(CORE_LIBS)
+
+# the services need only libmosquitto:
+#   make wmqtt-archive wmqtt-signup wmqtt-admin
 wmqtt-archive: wmqtt-archive.c
-	$(CC) $(CFLAGS) $(shell pkg-config --cflags libmosquitto) -o $@ $< $(shell pkg-config --libs libmosquitto)
+	$(CC) $(CFLAGS) $(MOSQ_CFLAGS) -o $@ $< $(MOSQ_LIBS)
 
 wmqtt-signup: wmqtt-signup.c
-	$(CC) $(CFLAGS) $(shell pkg-config --cflags libmosquitto) -o $@ $< $(shell pkg-config --libs libmosquitto)
+	$(CC) $(CFLAGS) $(MOSQ_CFLAGS) -o $@ $< $(MOSQ_LIBS)
+
+wmqtt-admin: wmqtt-admin.c
+	$(CC) $(CFLAGS) $(MOSQ_CFLAGS) -o $@ $< $(MOSQ_LIBS)
+
+test: all
+	./tests/run.sh
 
 install: all
-	install -Dm755 wmqtt $(DESTDIR)$(PREFIX)/bin/wmqtt
-	install -Dm755 wmqtt-archive $(DESTDIR)$(PREFIX)/bin/wmqtt-archive
-	install -Dm755 wmqtt-signup $(DESTDIR)$(PREFIX)/bin/wmqtt-signup
+	for p in $(PROGRAMS); do install -Dm755 $$p $(DESTDIR)$(PREFIX)/bin/$$p; done
 	install -Dm644 wmqtt.desktop $(DESTDIR)$(PREFIX)/share/applications/wmqtt.desktop
 	install -Dm644 wmqtt.xpm $(DESTDIR)$(PREFIX)/share/pixmaps/wmqtt.xpm
 
 clean:
-	rm -f wmqtt wmqtt-archive wmqtt-signup
+	rm -f $(PROGRAMS) *.o
 
-.PHONY: all install clean
+.PHONY: all test install clean

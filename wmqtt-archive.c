@@ -44,6 +44,7 @@ static void level(char *dst, size_t n, const char *src)
 }
 
 /* one tab-separated field: no tabs or newlines inside */
+static void clean(char *dst, size_t n, const char *src) __attribute__((unused));
 static void clean(char *dst, size_t n, const char *src)
 {
 	size_t j = 0;
@@ -52,9 +53,40 @@ static void clean(char *dst, size_t n, const char *src)
 	dst[j] = 0;
 }
 
+/* ---- every user property of a message is kept, percent-encoded, so a replay
+ * carries exactly what was signed */
+
+static void enc(char *dst, size_t n, const char *src)
+{
+	size_t j = 0;
+	for (; *src && j + 4 < n; src++) {
+		unsigned char c = (unsigned char)*src;
+		if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == ':')
+			dst[j++] = (char)c;
+		else
+			j += (size_t)snprintf(dst + j, n - j, "%%%02X", c);
+	}
+	dst[j] = 0;
+}
+
+static void dec(char *s)
+{
+	char *o = s;
+	for (; *s; s++) {
+		unsigned v;
+		if (*s == '%' && isxdigit((unsigned char)s[1]) && isxdigit((unsigned char)s[2]) && sscanf(s + 1, "%2x", &v) == 1) {
+			*o++ = (char)v;
+			s += 2;
+		} else
+			*o++ = *s;
+	}
+	*o = 0;
+}
+
 typedef struct {
-	char uid[24], nick[48], mid[24], pk[72], sig[136], since[24], ts[24];
-	int burn;
+	char props[6000];	/* k=v&k=v, encoded */
+	char mid[24], ts[24], since[24];
+	int skip;		/* burning messages and files are not archived */
 } Hdr;
 
 static void readHdr(const mosquitto_property *props, Hdr *h)
@@ -62,42 +94,41 @@ static void readHdr(const mosquitto_property *props, Hdr *h)
 	const mosquitto_property *it = props;
 	char *k, *v;
 	memset(h, 0, sizeof *h);
-	/* skip_first must be false exactly once, or a list that starts with a user property never advances */
 	for (int first = 1; (it = mosquitto_property_read_string_pair(it, MQTT_PROP_USER_PROPERTY, &k, &v, !first)); first = 0) {
-		if (!strcmp(k, "uid"))
-			level(h->uid, sizeof h->uid, v);
-		else if (!strcmp(k, "nick"))
-			clean(h->nick, sizeof h->nick, v);
-		else if (!strcmp(k, "mid"))
+		char ek[100], ev[1500];
+		if (!strcmp(k, "mid"))
 			level(h->mid, sizeof h->mid, v);
-		else if (!strcmp(k, "pk"))
-			level(h->pk, sizeof h->pk, v);
-		else if (!strcmp(k, "sig"))
-			level(h->sig, sizeof h->sig, v);
 		else if (!strcmp(k, "ts"))
 			level(h->ts, sizeof h->ts, v);
 		else if (!strcmp(k, "since"))
 			level(h->since, sizeof h->since, v);
 		else if (!strcmp(k, "burn") || !strcmp(k, "file"))
-			h->burn = 1;	/* burning messages and files are not archived */
+			h->skip = 1;
+		if (strcmp(k, "room")) {	/* "room" is added on replay */
+			enc(ek, sizeof ek, k);
+			enc(ev, sizeof ev, v);
+			if (strlen(h->props) + strlen(ek) + strlen(ev) + 3 < sizeof h->props)
+				snprintf(h->props + strlen(h->props), sizeof h->props - strlen(h->props), "%s%s=%s", *h->props ? "&" : "", ek, ev);
+		}
 		free(k);
 		free(v);
 	}
 }
 
+/* file format, one message per line:  v2  sort-time  content-type  properties  payload-hex */
 static void record(const char *room, const struct mosquitto_message *msg, const mosquitto_property *props)
 {
 	Hdr h;
-	char path[520], *ct = NULL, ctype[64] = "text/plain";
+	char path[520], *ct = NULL, ctype[100] = "text/plain";
 	readHdr(props, &h);
-	if (h.burn || !*h.uid || !*h.mid)	/* burning messages are never stored */
+	if (h.skip || !*h.mid)
 		return;
 	for (int i = 0; i < 256; i++)
 		if (!strcmp(seen[i], h.mid))
 			return;
 	snprintf(seen[seenAt++ % 256], sizeof seen[0], "%s", h.mid);
 	if (mosquitto_property_read_string(props, MQTT_PROP_CONTENT_TYPE, &ct, false) && ct) {
-		clean(ctype, sizeof ctype, ct);
+		enc(ctype, sizeof ctype, ct);
 		free(ct);
 	}
 	snprintf(path, sizeof path, "%s/%s.log", dir, room);
@@ -106,12 +137,11 @@ static void record(const char *room, const struct mosquitto_message *msg, const 
 		perror(path);
 		return;
 	}
-	/* when catching up after downtime, keep the sender's time if it is plausible */
+	/* sort by the sender's time when it is plausible (catching up after downtime), else by now */
 	long now = (long)time(NULL), ts = atol(h.ts);
-	if (ts > now || ts < now - SESSION_EXPIRY)
+	if (ts > now + 600 || ts < now - SESSION_EXPIRY)
 		ts = now;
-	fprintf(f, "%ld\t%s\t%s\t%s\t%s\t%s\t%s\t", ts, h.uid, *h.nick ? h.nick : "?", h.mid,
-		*h.pk ? h.pk : "-", *h.sig ? h.sig : "-", ctype);
+	fprintf(f, "v2\t%ld\t%s\t%s\t", ts, ctype, h.props);
 	for (int i = 0; i < msg->payloadlen; i++)
 		fprintf(f, "%02x", ((unsigned char *)msg->payload)[i]);
 	fputc('\n', f);
@@ -132,7 +162,7 @@ static void replay(struct mosquitto *m, const struct mosquitto_message *msg, con
 	/* reply only into this space's user tree */
 	snprintf(pre, sizeof pre, "%s/user/", base);
 	size_t rl = rt ? strlen(rt) : 0;
-	if (!*room || !rt || strncmp(rt, pre, strlen(pre)) || rl < 5 || strcmp(rt + rl - 5, "/hist")) {
+	if (!*room || !rt || strncmp(rt, pre, strlen(pre)) || rl < 5 || strcmp(rt + rl - 5, "/hist") || strpbrk(rt, "+#")) {
 		free(rt);
 		free(corr);
 		return;
@@ -145,8 +175,8 @@ static void replay(struct mosquitto *m, const struct mosquitto_message *msg, con
 	char *line = NULL;
 	size_t cap = 0;
 	while (f && getline(&line, &cap, f) > 0) {
-		if (atol(line) <= since)
-			continue;
+		if (strncmp(line, "v2\t", 3) || atol(line + 3) <= since)
+			continue;	/* older WMQtt versions' lines are not replayed */
 		free(ring[n % REPLAY_MAX]);
 		ring[n++ % REPLAY_MAX] = strdup(line);
 	}
@@ -155,35 +185,38 @@ static void replay(struct mosquitto *m, const struct mosquitto_message *msg, con
 	free(line);
 	int sent = 0;
 	for (int i = n > REPLAY_MAX ? n - REPLAY_MAX : 0; i < n; i++) {
-		char *fld[8], *s = ring[i % REPLAY_MAX];
+		char *fld[5], *s = ring[i % REPLAY_MAX];
 		int k = 0;
-		for (; k < 8 && s; k++) {
+		for (; k < 5 && s; k++) {
 			fld[k] = s;
 			s = strchr(s, '\t');
 			if (s)
 				*s++ = 0;
 		}
-		if (k < 8)
+		if (k < 5)
 			continue;
-		fld[7][strcspn(fld[7], "\n")] = 0;
-		size_t plen = strlen(fld[7]) / 2;
+		fld[4][strcspn(fld[4], "\n")] = 0;
+		size_t plen = strlen(fld[4]) / 2;
 		unsigned char *payload = malloc(plen + 1);
 		for (size_t j = 0; j < plen; j++) {
 			unsigned v = 0;
-			sscanf(fld[7] + j * 2, "%2x", &v);
+			sscanf(fld[4] + j * 2, "%2x", &v);
 			payload[j] = (unsigned char)v;
 		}
 		mosquitto_property *p = NULL;
-		mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, "ts", fld[0]);
-		mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, "uid", fld[1]);
-		mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, "nick", fld[2]);
-		mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, "mid", fld[3]);
-		if (strcmp(fld[4], "-"))
-			mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, "pk", fld[4]);
-		if (strcmp(fld[5], "-"))
-			mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, "sig", fld[5]);
+		char *save = NULL;
+		for (char *kv = strtok_r(fld[3], "&", &save); kv; kv = strtok_r(NULL, "&", &save)) {
+			char *eq = strchr(kv, '=');
+			if (!eq)
+				continue;
+			*eq = 0;
+			dec(kv);
+			dec(eq + 1);
+			mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, kv, eq + 1);
+		}
 		mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, "room", room);
-		mosquitto_property_add_string(&p, MQTT_PROP_CONTENT_TYPE, fld[6]);
+		dec(fld[2]);
+		mosquitto_property_add_string(&p, MQTT_PROP_CONTENT_TYPE, fld[2]);
 		if (corr)
 			mosquitto_property_add_binary(&p, MQTT_PROP_CORRELATION_DATA, corr, clen);
 		mosquitto_property_add_int32(&p, MQTT_PROP_MESSAGE_EXPIRY_INTERVAL, 300);

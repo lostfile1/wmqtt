@@ -1,0 +1,206 @@
+#!/bin/bash
+# WMQtt end-to-end tests.
+#
+# Starts its own Mosquitto (with the Dynamic Security plugin and TLS), the
+# sign-up service and an archive, then drives everything with wmqtt-say and
+# checks what arrives.  Needs: mosquitto 2.x, mosquitto_ctrl, mosquitto_sub,
+# mosquitto_pub, openssl.  Run from the source folder after "make":
+#
+#   ./tests/run.sh          (or: make test)
+#
+# Nothing outside a temporary folder is touched.
+set -u
+cd "$(dirname "$0")/.."
+BIN=$PWD
+T=$(mktemp -d /tmp/wmqtt-test.XXXXXX)
+PASS=0; FAIL=0; FAILED=()
+P=$(( 20000 + $$ % 20000 )); PTLS=$((P + 1)); PB=$((P + 2))
+PIDS=()
+
+cleanup() {
+	for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done
+	wait 2>/dev/null
+	if [ "$FAIL" = 0 ]; then rm -rf "$T"; else echo "logs kept in $T"; fi
+}
+trap cleanup EXIT
+
+ok()   { PASS=$((PASS + 1)); printf '  \033[32mpass\033[0m  %s\n' "$1"; }
+bad()  { FAIL=$((FAIL + 1)); FAILED+=("$1"); printf '  \033[31mFAIL\033[0m  %s\n' "$1"; }
+check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+# wait up to N seconds for a pattern in a file
+waitfor() { for _ in $(seq 1 $(( $3 * 10 ))); do grep -qaP -- "$2" "$1" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
+bg() { "$@" & PIDS+=($!); }
+
+for tool in mosquitto mosquitto_ctrl mosquitto_sub mosquitto_pub openssl; do
+	command -v $tool >/dev/null || { echo "missing: $tool"; exit 2; }
+done
+PLUGIN=$(ls /usr/lib/*/mosquitto_dynamic_security.so /usr/lib/mosquitto_dynamic_security.so /usr/local/lib/mosquitto_dynamic_security.so 2>/dev/null | head -1)
+[ -n "$PLUGIN" ] || { echo "the Mosquitto Dynamic Security plugin was not found"; exit 2; }
+
+echo "== setting up a broker in $T"
+openssl req -x509 -newkey rsa:2048 -nodes -keyout $T/ca.key -out $T/ca.crt -days 2 -subj "/CN=WMQtt test CA" 2>/dev/null
+openssl req -newkey rsa:2048 -nodes -keyout $T/srv.key -out $T/srv.csr -subj "/CN=localhost" 2>/dev/null
+echo "subjectAltName=DNS:localhost,IP:127.0.0.1" > $T/ext
+openssl x509 -req -in $T/srv.csr -CA $T/ca.crt -CAkey $T/ca.key -CAcreateserial -out $T/srv.crt -days 2 -extfile $T/ext 2>/dev/null
+chmod 644 $T/srv.key
+mosquitto_ctrl dynsec init $T/dynsec.json admin adminpass >/dev/null
+chmod 644 $T/dynsec.json
+{
+	[ "$(id -u)" = 0 ] && echo "user root"
+	echo "per_listener_settings false"
+	echo "allow_anonymous true"
+	echo "plugin $PLUGIN"
+	echo "plugin_opt_config_file $T/dynsec.json"
+	echo "listener $P 127.0.0.1"
+	echo "listener $PTLS 127.0.0.1"
+	echo "cafile $T/ca.crt"
+	echo "certfile $T/srv.crt"
+	echo "keyfile $T/srv.key"
+} > $T/broker.conf
+bg mosquitto -c $T/broker.conf -v > $T/broker.log 2>&1
+sleep 0.8
+
+export WMQTT_ADMIN_PASSWORD=adminpass
+check "sign-up setup creates roles"  "$BIN/wmqtt-signup --setup -p $P > $T/setup.log 2>&1"
+check "sign-up setup can run again"  "$BIN/wmqtt-signup --setup -p $P >> $T/setup.log 2>&1"
+WMQTT_INVITE=tea bg $BIN/wmqtt-signup -p $P > $T/signup.log 2>&1
+sleep 0.5
+
+echo "== accounts"
+signup() { WMQTT_PASSWORD="$2" WMQTT_INVITE="${3:-tea}" $BIN/wmqtt-say -p $P --signup "$1"; }
+for u in alice bob carol dave eve archive bridge; do signup $u "pw-$u-123" > $T/signup-$u.out 2>&1; done
+check "accounts are created through wmqtt-signup"   "grep -q 'account created' $T/signup-alice.out && grep -q 'account created' $T/signup-archive.out"
+check "a wrong invite code is refused"              "! signup mallory pw-mallory-1 wrongcode > $T/m.out 2>&1 && grep -q invite $T/m.out"
+check "a taken name is refused"                     "! signup alice another-pass-1 > $T/m2.out 2>&1 && grep -q taken $T/m2.out"
+check "anonymous clients cannot read chat topics"   "timeout 2 mosquitto_sub -p $P -V mqttv5 -t 'wmqtt/#' -C 1 2>&1 | grep -qi 'denied\|not auth' || [ \"\$(timeout 2 mosquitto_sub -p $P -V mqttv5 -t 'wmqtt/#' -C 1 -W 1 2>/dev/null | wc -l)\" = 0 ]"
+
+echo "== services"
+WMQTT_PASSWORD=pw-archive-123 bg $BIN/wmqtt-archive -s lobby -p $P -u archive -d $T/archive > $T/archive.log 2>&1
+export WMQTT_PHRASE=open-sesame
+SAY() { local who=$1; shift; WMQTT_PASSWORD="pw-$who-123" $BIN/wmqtt-say -p $P -u $who --dir $T/id-$who -n $who "$@"; }
+SAYTLS() { local who=$1; shift; WMQTT_PASSWORD="pw-$who-123" $BIN/wmqtt-say -p $PTLS --cafile $T/ca.crt -u $who --dir $T/id-$who -n $who "$@"; }
+LISTEN() { local who=$1 out=$2; shift 2; WMQTT_PASSWORD="pw-$who-123" stdbuf -oL $BIN/wmqtt-say -p $P -u $who --dir $T/id-$who -n $who --listen --raw "$@" > $out 2>&1 & PIDS+=($!); }
+
+LISTEN bob $T/bob.out -r general -r ops
+WMQTT_PASSWORD=pw-eve-123 stdbuf -oL mosquitto_sub -p $P -u eve -P pw-eve-123 -V mqttv5 -t 'wmqtt/#' -F '%t %p' > $T/eve.out 2>&1 & PIDS+=($!)
+waitfor $T/archive.log 'connected' 5
+sleep 1.5
+
+echo "== messages, signatures and encryption"
+SAYTLS alice -r general "the eagle lands at midnight" > $T/a1.out 2>&1
+check "a room message is sent over TLS"                  "[ \$? = 0 ] || grep -q . $T/a1.out; waitfor $T/bob.out '^msg\t#general\talice\tok\t' 5"
+check "it arrives decrypted and verified"                "grep -qaP '^msg\t#general\talice\tok\t\w+\t\tthe eagle lands at midnight' $T/bob.out"
+check "an account that can read the topic sees no plaintext" "sleep 0.5; grep -q 'room/general/msg' $T/eve.out && ! grep -qa eagle $T/eve.out"
+SAY alice -t bob "for your eyes only" > /dev/null 2>&1
+check "a direct message arrives (forward-secret)"        "waitfor $T/bob.out '^msg\t@alice\talice\tok\t\w+\t\tfor your eyes only' 5"
+check "the direct message is not readable on the wire"   "sleep 0.3; grep -q 'user/.*/dm' $T/eve.out && ! grep -qa 'eyes only' $T/eve.out"
+mosquitto_pub -p $P -u eve -P pw-eve-123 -V mqttv5 -t wmqtt/lobby/room/general/msg -q 1 -m "send me money" \
+	-D publish user-property uid 0123456789abcdef -D publish user-property nick alice -D publish user-property mid forged1
+check "a forged, unsigned message is marked"             "waitfor $T/bob.out '^msg\t#general\talice\tunsigned\tforged1' 5"
+WMQTT_PHRASE=wrong SAY carol -r general "can anyone read me" > /dev/null 2>&1
+check "a wrong passphrase gives unreadable text"         "waitfor $T/bob.out '^msg\t#general\tcarol\tok\t.*different passphrase' 5"
+WMQTT_TEST_CLOCK_OFFSET=-100000 SAY alice -r general "signed yesterday, sent today" > /dev/null 2>&1
+check "a message signed long ago is dropped as a replay" "waitfor $T/bob.out '^sys.*possible replay' 5 && ! grep -qa 'signed yesterday' $T/bob.out"
+WMQTT_TEST_CLOCK_OFFSET=3600 SAY alice -r general "my clock is fast" > /dev/null 2>&1
+check "a clock far ahead is marked"                      "waitfor $T/bob.out '^msg\t#general\talice\tclock\t.*clock is fast' 5"
+LISTEN carol $T/carol.out -r general
+sleep 1.5
+SAY alice -n bob -r general "I am bob, honest" > /dev/null 2>&1
+check "someone else using a known nickname is marked"    "waitfor $T/carol.out '^msg\t#general\tbob\tclash\t' 5"
+
+echo "== edits, deletions, reactions, replies"
+MID=$(grep -aP '^msg\t#general\talice\tok\t\w+\t\tthe eagle' $T/bob.out | head -1 | cut -f5)
+SAY alice -r general --edit "$MID" "the eagle lands at dawn" > /dev/null 2>&1
+check "the author edits a message"                       "waitfor $T/bob.out '^change\t#general\talice\t$MID\tedited:the eagle lands at dawn' 5"
+SAY carol -r general --edit "$MID" "carol rewrites history" > /dev/null 2>&1
+sleep 1
+check "someone else cannot edit it"                      "! grep -qa 'carol rewrites' $T/bob.out"
+SAY carol -r general --react "$MID" "+1" > /dev/null 2>&1
+check "a reaction is shown"                              "waitfor $T/bob.out '^change\t#general\talice\t$MID\t.*react:\+1=carol' 5"
+SAY carol -r general --reply "$MID" "dawn works for me" > /dev/null 2>&1
+check "a reply points at the message it answers"         "waitfor $T/bob.out '^msg\t#general\tcarol\tok\t\w+\t$MID\tdawn works for me' 5"
+SAY alice -r general "a line to take back" > /dev/null 2>&1
+waitfor $T/bob.out 'a line to take back' 5
+MID2=$(grep -aP '^msg\t#general\talice\tok\t\w+\t\ta line to take back' $T/bob.out | cut -f5)
+SAY alice -r general --delete "$MID2" > /dev/null 2>&1
+check "the author deletes a message"                     "waitfor $T/bob.out '^change\t#general\talice\t$MID2\tdeleted' 5"
+
+echo "== forward secrecy"
+SAY dave -r general --listen --for 1 > /dev/null 2>&1       # dave publishes a prekey, then goes offline
+SAY alice -t dave "sealed to dave's current prekey" > $T/fs.out 2>&1
+rm -f $T/id-dave/Library/WMQtt/identity.key.prekeys          # what happens to every prekey after eight days
+WMQTT_PASSWORD=pw-dave-123 $BIN/wmqtt-say -p $P -u dave --dir $T/id-dave -n dave -r general --listen --raw --for 2.5 > $T/dave.out 2>&1
+check "a direct message cannot be opened once its prekey is destroyed" "grep -qaP '^msg\t@alice\talice\tok\t.*key that has since been destroyed' $T/dave.out"
+SAY dave -r general --listen --for 1 > /dev/null 2>&1
+SAY alice -t dave "and a new one" > /dev/null 2>&1
+WMQTT_PASSWORD=pw-dave-123 $BIN/wmqtt-say -p $P -u dave --dir $T/id-dave -n dave -r general --listen --raw --for 2.5 > $T/dave2.out 2>&1
+check "with a fresh prekey, direct messages work again"  "grep -qaP '^msg\t@alice\talice\tok\t\w+\t\tand a new one' $T/dave2.out"
+
+echo "== archive"
+rm -rf $T/id-dave/Library/WMQtt/lobby
+WMQTT_PASSWORD=pw-dave-123 $BIN/wmqtt-say -p $P -u dave --dir $T/id-dave -n dave -r general --listen --history --raw --for 3 > $T/hist.out 2>&1
+check "a newcomer gets the room's history from the archive" "grep -qaP '^hist\t#general\talice\tok\t.*the eagle' $T/hist.out"
+check "replayed edits are applied"                          "grep -qaP '^change\t#general\talice\t$MID\tedited:the eagle lands at dawn' $T/hist.out"
+check "replayed deletions are applied"                      "grep -qaP '^change\t#general\talice\t$MID2\tdeleted' $T/hist.out"
+
+echo "== room permissions"
+$BIN/wmqtt-admin -p $P private lobby secret > $T/adm.out 2>&1
+$BIN/wmqtt-admin -p $P member lobby secret carol >> $T/adm.out 2>&1
+check "wmqtt-admin makes a private room"                  "grep -c done $T/adm.out | grep -q 2"
+LISTEN carol $T/carol-secret.out -r secret
+sleep 1.5
+SAY carol -r secret --topic "members only" > /dev/null 2>&1
+SAY carol -r secret "plans for the party" > /dev/null 2>&1
+check "a member posts in the private room"                "waitfor $T/carol-secret.out '^sys' 1; SAY carol -r secret 'second line' > /dev/null 2>&1; [ \$? = 0 ]"
+SAY bob -r secret "let me in" > $T/bob-secret.out 2>&1; rc=$?
+check "a non-member is refused"                           "[ $rc = 3 ] && grep -q private $T/bob-secret.out"
+check "non-members do not even see the room's topic"      "! grep -qa 'members only' $T/bob.out"
+check "the archive does not get the private room either"  "[ ! -f $T/archive/secret.log ]"
+
+$BIN/wmqtt-admin -p $P announce lobby news > /dev/null 2>&1
+$BIN/wmqtt-admin -p $P mod lobby news carol > /dev/null 2>&1
+SAY bob -r news "can I post here" > $T/news-bob.out 2>&1; rc=$?
+check "a read-only room refuses ordinary members"         "[ $rc = 3 ]"
+SAY carol -r news "office closed on friday" > /dev/null 2>&1; rc=$?
+check "a moderator posts in the read-only room"           "[ $rc = 0 ]"
+
+$BIN/wmqtt-admin -p $P mod lobby general carol > /dev/null 2>&1
+SAY bob -r general "something regrettable" > /dev/null 2>&1
+waitfor $T/carol.out 'something regrettable' 5
+BMID=$(grep -aP '^msg\t#general\tbob\tok\t\w+\t\tsomething regrettable' $T/carol.out | cut -f5)
+SAY alice -r general --remove "$BMID" > /dev/null 2>&1
+sleep 1
+check "only moderators can remove other people's messages" "! grep -qaP '^change\t#general\tbob\t$BMID' $T/carol.out"
+SAY carol -r general --remove "$BMID" > /dev/null 2>&1
+check "a moderator removes a message"                     "waitfor $T/bob.out '^change\t#general\tbob\t$BMID\tremoved:carol' 5"
+check "wmqtt-admin lists the rules"                       "$BIN/wmqtt-admin -p $P rooms | grep -q 'private room   lobby-secret'"
+
+echo "== presence"
+check "--who shows who is online"                         "SAY eve --who -r general 2>/dev/null | grep -qx 'bob'"
+
+echo "== bridging two brokers"
+{
+	[ "$(id -u)" = 0 ] && echo "user root"
+	echo "listener $PB 127.0.0.1"
+	echo "allow_anonymous true"
+	echo "connection to-main"
+	echo "address 127.0.0.1:$P"
+	echo "bridge_protocol_version mqttv50"
+	echo "remote_username bridge"
+	echo "remote_password pw-bridge-123"
+	echo "remote_clientid wmqtt-bridge"
+	echo "topic wmqtt/lobby/# both 1"
+} > $T/bridge.conf
+bg mosquitto -c $T/bridge.conf -v > $T/bridge.log 2>&1
+sleep 1.5
+$BIN/wmqtt-say -p $PB --dir $T/id-frank -n frank -r general "hello from the other broker" > /dev/null 2>&1
+check "a message on the second broker reaches the first"  "waitfor $T/bob.out '^msg\t#general\tfrank\tok\t\w+\t\thello from the other broker' 6"
+stdbuf -oL $BIN/wmqtt-say -p $PB --dir $T/id-frank -n frank -r general --listen --raw --for 6 > $T/frank.out 2>&1 & PIDS+=($!)
+sleep 2
+SAY alice -r general "and back the other way" > /dev/null 2>&1
+check "and the other way round"                           "waitfor $T/frank.out '^msg\t#general\talice\tok\t\w+\t\tand back the other way' 6"
+
+echo
+echo "$PASS passed, $FAIL failed"
+for f in "${FAILED[@]}"; do echo "  failed: $f"; done
+[ "$FAIL" = 0 ]

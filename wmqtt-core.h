@@ -1,0 +1,164 @@
+/*
+ * wmqtt-core: the WMQtt protocol, crypto and message model, shared by the
+ * Window Maker client (wmqtt), the terminal client (wmqtt-term) and the
+ * command line tool (wmqtt-say).  No X11 or toolkit code in here.
+ *
+ * One identity and one space per process.  The client supplies hooks to be
+ * told what changed and draws it however it likes.
+ */
+#ifndef WMQTT_CORE_H
+#define WMQTT_CORE_H
+
+#include <mosquitto.h>
+#include <mqtt_protocol.h>
+#include <stddef.h>
+#include <time.h>
+
+#define WQ_VERSION "0.5"
+#define WQ_APPNAME "WMQtt"
+#define SESSION_EXPIRY (7 * 24 * 3600)	/* broker keeps a session a week */
+#define MSG_EXPIRY (24 * 3600)		/* queued chat lines older than a day are dropped */
+#define WILL_DELAY 10			/* seconds of grace before "offline" is announced */
+#define HISTORY_LOAD 200
+#define CLOCK_SLACK 600			/* clocks may be ten minutes apart */
+#define PREKEY_ROTATE (24 * 3600)	/* a new direct-message prekey every day */
+#define PREKEY_KEEP (8 * 24 * 3600)	/* old prekeys are destroyed after eight days */
+#define FILE_MAX (2 * 1024 * 1024)
+#define CT_SPACE "application/vnd.wmqtt.aesgcm"	/* sealed with the space passphrase key */
+#define CT_DM "application/vnd.wmqtt.fs1"	/* sealed with an ephemeral key and the recipient's prekey */
+
+enum { ST_OFF, ST_ON, ST_AWAY };
+/* why a message is marked: 0 verified, 1 not signed or bad signature,
+ * 2 the nickname belongs to another key, 3 sent with a clock far ahead */
+enum { TRUST_OK, TRUST_UNSIGNED, TRUST_CLASH, TRUST_CLOCK };
+
+typedef struct {
+	char what[24];
+	char uid[20];
+	char nick[40];
+} Reaction;
+
+typedef struct {
+	char mid[24];		/* message id, travels as a user property */
+	char uid[20];
+	char nick[40];
+	char ref[24];		/* the message this one replies to */
+	char *text;
+	time_t ts;
+	int mine, sys;
+	int pubmid;		/* MQTT packet id while unacknowledged */
+	int acked;		/* 1 = broker took it, -1 = broker refused */
+	int refusedWhy;		/* MQTT reason code when refused */
+	int nrecv;		/* delivery receipts received */
+	time_t burnAt;		/* 0 = keep */
+	int trust;
+	int edited;
+	int deleted;		/* 1 by the author, 2 by a moderator */
+	char deletedBy[40];
+	Reaction react[12];
+	int nreact;
+} Msg;
+
+typedef struct {
+	char key[80];		/* "#room" or "@uid" */
+	char name[64];
+	int isRoom, joined;
+	int denied;		/* the broker refused our subscription: a private room */
+	char topic[256];
+	char pin[400];
+	Msg *m;
+	int n, cap;
+	int unread;
+	char typing[40];
+	time_t typingUntil;
+	void *ui;		/* free for the client, e.g. a window of its own */
+} Conv;
+
+typedef struct {
+	char uid[20];
+	char nick[40];
+	int status;
+	char pk[65], xk[65];	/* signing and key-agreement public keys, hex */
+	char pre[65], preid[20];	/* current direct-message prekey */
+	long conn, seq;		/* presence order: connection time, then sequence */
+	int clash;		/* nickname already belongs to a different key */
+} Peer;
+
+/* told to the client; any may be NULL */
+typedef struct {
+	void (*msg)(Conv *c, Msg *m, int live);	/* a message was added (live = just arrived) */
+	void (*changed)(Conv *c);	/* messages changed: ack, receipt, edit, delete, reaction */
+	void (*lists)(void);		/* rooms, people, topics or pins changed */
+	void (*status)(void);		/* connection state or status text changed */
+	void (*connected)(int resumed, const char *caps);
+	void (*typing)(Conv *c);
+	void (*joined)(Peer *p);	/* someone came online (live, not at subscribe) */
+} WqHooks;
+
+extern WqHooks wq_hooks;
+extern void (*wq_log)(struct mosquitto *, void *, int, const char *);	/* raw MQTT log, set before wq_start */
+
+/* state the clients read (and set where noted) */
+extern char myNick[40], myUid[20], myPk[65], base[96], cfgSpace[40], cfgPhrase[128];
+extern int myStatus, haveSpaceKey, connState, wantConn;	/* connState: 0 offline, 1 connecting, 2 connected */
+extern char statusExtra[96];
+extern int wq_keep_history;	/* write and read local history files (default 1) */
+extern int wq_want_history;	/* ask archive services for missed room history (default 1) */
+extern int wq_quiet;		/* publish no presence and no Last Will: a one-shot sender (default 0) */
+extern struct mosquitto *mosq;
+extern Peer peers[256];
+extern int npeers;
+extern Conv *convs[128];
+extern int nconvs;
+extern Conv *cur;		/* the conversation in front of the user; clients set it */
+
+/* helpers */
+void scopy(char *dst, size_t n, const char *src);
+void level(char *dst, size_t n, const char *src, int lower);
+void randhex(char *dst, int bytes);
+void appDir(char *dir, size_t n);
+void safeName(char *dst, size_t n, const char *src);
+void sizeText(char *dst, size_t n, int bytes);
+void wq_sys(Conv *c, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+int totalUnread(void);
+
+/* setup: identity (NULL = ~/GNUstep/Library/WMQtt/identity.key), then a space */
+void wq_init(const char *keyfile);
+void wq_set_space(const char *space, const char *phrase);
+void wq_set_nick(const char *nick);
+
+/* connection */
+int wq_start(const char *host, int port, int tls, const char *cafile, const char *user, const char *pass, int persistent);
+void wq_stop(int endSession);
+void wq_loop(void);		/* call often (every few tens of ms): network, reconnects, prekey rotation */
+void wq_presence(int status);
+
+/* conversations */
+Conv *wq_find(const char *key);
+Conv *wq_room(const char *name);
+Conv *wq_dm(const char *uid, const char *nick);
+void wq_join(const char *name);	/* join and make current */
+void wq_leave(Conv *c);
+void wq_open_dm(const char *nick);	/* make a direct chat current */
+Peer *wq_peer(const char *uid);
+Peer *wq_peer_nick(const char *nick);
+void wq_seen(Conv *c);		/* the user has read it */
+
+/* sending */
+Msg *wq_send(Conv *c, const char *op, const char *ref, const void *data, int len, const char *file, int burn, const char *shown, int asMod);
+Msg *wq_say(Conv *c, const char *text, int burn);
+void wq_send_file(Conv *c, const char *path);
+void wq_set_topic(Conv *c, const char *text);
+void wq_set_pin(Conv *c, const char *text);
+void wq_typing(Conv *c);
+Msg *wq_last(Conv *c, const char *uid, const char *nick);	/* newest real message, optionally by one person */
+Msg *wq_msg(Conv *c, const char *mid);
+
+/* commands typed in an input line ("/join x" and so on); returns 0 if it was not a command */
+int wq_command(Conv *c, const char *line);
+
+/* asks a broker's wmqtt-signup service for an account; text answer in out */
+int wq_signup(const char *host, int port, int tls, const char *cafile, const char *user, const char *pass,
+	      const char *invite, char *out, size_t n);
+
+#endif

@@ -237,10 +237,17 @@ static void on_connect(struct mosquitto *m, void *o, int rc, int flags, const mo
 		return;
 	}
 	/* one-time setup; "already exists" answers are fine, so it can be run again */
-	setupLeft = 5;
+	setupLeft = 7;
 	control(m, "{\"commands\":[{\"command\":\"createRole\",\"rolename\":\"" ROLE_CHAT "\",\"acls\":["
 		"{\"acltype\":\"publishClientSend\",\"topic\":\"wmqtt/#\",\"allow\":true},"
 		"{\"acltype\":\"subscribePattern\",\"topic\":\"wmqtt/#\",\"allow\":true}]}]}");
+	/* shared subscriptions (the archive's history requests) are checked in their $share/ form */
+	control(m, "{\"commands\":[{\"command\":\"addRoleACL\",\"rolename\":\"" ROLE_CHAT "\",\"acltype\":\"subscribePattern\","
+		"\"topic\":\"$share/+/wmqtt/#\",\"allow\":true}]}");
+	/* a room's moderator topic is for moderators only (wmqtt-admin mod gives that right);
+	 * added separately so running --setup again also upgrades an older setup */
+	control(m, "{\"commands\":[{\"command\":\"addRoleACL\",\"rolename\":\"" ROLE_CHAT "\",\"acltype\":\"publishClientSend\","
+		"\"topic\":\"wmqtt/+/room/+/mod\",\"allow\":false,\"priority\":5}]}");
 	control(m, "{\"commands\":[{\"command\":\"createRole\",\"rolename\":\"" ROLE_GUEST "\",\"acls\":["
 		"{\"acltype\":\"publishClientSend\",\"topic\":\"" REQ_TOPIC "\",\"allow\":true},"
 		"{\"acltype\":\"subscribePattern\",\"topic\":\"" REPLY_PREFIX "+\",\"allow\":true}]}]}");
