@@ -40,7 +40,7 @@ static void usage(void)
 	fprintf(stderr,
 		"usage: wmqtt-say [connection] [-r room]... [-t nick] [options] [text...]\n"
 		"connection: -h host  -p port  -u user  --tls  --cafile file  -s space  -n nick\n"
-		"            -k keyfile  --dir dir  --as-me\n"
+		"            -k keyfile  --dir dir  --as-me  --claim-name (bind the account name to this identity)\n"
 		"            environment: WMQTT_PASSWORD (broker), WMQTT_PHRASE (space passphrase)\n"
 		"send:       text arguments, or lines from stdin when there are none\n"
 		"            --file path   --burn seconds   --reply MID\n"
@@ -49,7 +49,9 @@ static void usage(void)
 		"            --cmd \"/command args\" (any chat command: /lock /invite /rekey /verify /devices ...)\n"
 		"listen:     --listen [--history] [--raw] [--for seconds] [--count n]   --who\n"
 		"account:    --signup user   (password WMQTT_PASSWORD, invite WMQTT_INVITE)\n"
-		"identity:   --export-identity file   --import-identity file   (passphrase WMQTT_ID_PHRASE, or asked)\n");
+		"identity:   --export-identity file   --import-identity file   (passphrase WMQTT_ID_PHRASE, or asked)\n"
+		"storage:    --protect / --unprotect: a local passphrase for keys and history on disk\n"
+		"            (WMQTT_LOCAL_PHRASE unlocks, WMQTT_NEW_LOCAL_PHRASE sets; asked for otherwise)\n");
 	exit(2);
 }
 
@@ -161,6 +163,11 @@ static void stateOf(Msg *m, char *out, size_t n)
 		snprintf(out, n, "deleted");
 	else {
 		snprintf(out, n, "%s%s", m->edited ? "edited:" : "text:", m->text);
+		if (m->nvotes) {
+			strncat(out, " votes:", n - strlen(out) - 1);
+			for (int i = 0; i < m->nvotes; i++)
+				snprintf(out + strlen(out), n - strlen(out), "%s%d=%s", i ? "," : "", m->votes[i].choice, m->votes[i].nick);
+		}
 		if (m->nreact) {
 			strncat(out, " react:", n - strlen(out) - 1);
 			for (int i = 0; i < m->nreact; i++)
@@ -176,7 +183,7 @@ static void hookChanged(Conv *c)
 		return;
 	for (int i = 0; i < c->n; i++) {
 		Msg *m = &c->m[i];
-		if (m->sys || !*m->mid || (!m->edited && !m->deleted && !m->nreact))
+		if (m->sys || !*m->mid || (!m->edited && !m->deleted && !m->nreact && !m->nvotes))
 			continue;
 		stateOf(m, st, sizeof st);
 		int k;
@@ -203,7 +210,7 @@ int main(int argc, char **argv)
 	const char *to = NULL, *file = NULL, *dir = NULL, *signupUser = NULL;
 	const char *op = NULL, *opRef = NULL, *opText = NULL, *replyTo = NULL, *topic = NULL, *pin = NULL;
 	const char *rooms[16], *cmds[16], *exportTo = NULL, *importFrom = NULL;
-	int ncmds = 0;
+	int ncmds = 0, protect = 0, unprotect = 0, claim = 0;
 	int nrooms = 0, port = 1883, tls = 0, asMe = 0, history = 0, burn = 0, who = 0;
 	double forSecs = 0;
 	int i;
@@ -242,6 +249,9 @@ int main(int argc, char **argv)
 		else if (!strcmp(a, "--cmd") && v && ncmds < 16) { cmds[ncmds++] = v; i++; }
 		else if (!strcmp(a, "--export-identity")) TAKE(exportTo);
 		else if (!strcmp(a, "--import-identity")) TAKE(importFrom);
+		else if (!strcmp(a, "--protect")) protect = 1;
+		else if (!strcmp(a, "--claim-name")) claim = 1;
+		else if (!strcmp(a, "--unprotect")) unprotect = 1;
 		else if (!strcmp(a, "--help") || (a[0] == '-' && a[1])) usage();
 		else break;
 	}
@@ -278,7 +288,50 @@ int main(int argc, char **argv)
 		scopy(myNick, sizeof myNick, nick);
 	else if (!asMe)
 		scopy(myNick, sizeof myNick, "bot");
-	wq_init(keyfile);
+	if (wq_storage_locked()) {
+		const char *lp = getenv("WMQTT_LOCAL_PHRASE");
+		char pass[200];
+		scopy(pass, sizeof pass, lp ? lp : "");
+		if (!lp) {
+			char *gp = getpass("Local passphrase: ");
+			scopy(pass, sizeof pass, gp ? gp : "");
+		}
+		int ok = wq_storage_unlock(pass);
+		memset(pass, 0, sizeof pass);
+		if (!ok) {
+			fprintf(stderr, "wmqtt-say: wrong local passphrase\n");
+			return 1;
+		}
+	}
+	if (!wq_init(keyfile)) {
+		fprintf(stderr, "wmqtt-say: cannot read the identity in %s\n", dir ? dir : "~/.wmqtt-say");
+		return 1;
+	}
+	if (protect || unprotect) {
+		char pass[200] = "", err[300];
+		if (protect) {
+			const char *np = getenv("WMQTT_NEW_LOCAL_PHRASE");
+			if (np)
+				scopy(pass, sizeof pass, np);
+			else {
+				char *gp = getpass("New local passphrase: ");
+				scopy(pass, sizeof pass, gp ? gp : "");
+				gp = getpass("Again: ");
+				if (!gp || strcmp(gp, pass)) {
+					fprintf(stderr, "wmqtt-say: the two did not match\n");
+					return 1;
+				}
+			}
+		}
+		int ok = wq_storage_set(protect ? pass : NULL, err, sizeof err);
+		memset(pass, 0, sizeof pass);
+		if (!ok) {
+			fprintf(stderr, "wmqtt-say: %s\n", err);
+			return 1;
+		}
+		printf("%s\n", protect ? "keys and history are now protected by the passphrase" : "local passphrase removed");
+		return 0;
+	}
 	if (exportTo || importFrom) {
 		char err[300], pass[200];
 		const char *env = getenv("WMQTT_ID_PHRASE");
@@ -297,7 +350,10 @@ int main(int argc, char **argv)
 		if (exportTo)
 			printf("identity %s written to %s; keep it secret and use --import-identity on the other computer\n", myUid, exportTo);
 		else {
-			wq_init(keyfile);
+			if (!wq_init(keyfile)) {
+				fprintf(stderr, "wmqtt-say: cannot read the imported identity\n");
+				return 1;
+			}
 			printf("this computer now uses identity %s\n", myUid);
 		}
 		return 0;
@@ -305,6 +361,7 @@ int main(int argc, char **argv)
 	wq_set_space(space, getenv("WMQTT_PHRASE"));
 	wq_want_history = history;
 	wq_quiet = !listening;	/* a one-shot sender does not come and go in everyone's people list */
+	wq_claim_name = asMe || claim;	/* a bot identity must not take over its account's name by accident */
 	wq_hooks.msg = hookMsg;
 	wq_hooks.changed = hookChanged;
 
@@ -337,8 +394,9 @@ int main(int argc, char **argv)
 	if (who) {
 		for (int k = 0; k < npeers; k++)
 			if (peers[k].status != ST_OFF)
-				printf("%s%s%s%s\n", peers[k].nick, peers[k].status == ST_AWAY ? " (away)" : "", peers[k].clash ? " (other key)" : "",
-				       peers[k].verified ? " (verified)" : "");
+				printf("%s%s%s%s%s%s%s%s%s\n", peers[k].nick, peers[k].status == ST_AWAY ? " (away)" : "", peers[k].clash ? " (other key)" : "",
+				       peers[k].verified ? " (verified)" : "", *peers[k].account ? " [" : "", peers[k].account,
+				       *peers[k].account ? "]" : "", *peers[k].note ? " - " : "", peers[k].note);
 	}
 
 	int rc = 0;
@@ -362,6 +420,8 @@ int main(int argc, char **argv)
 	}
 	pendingConv = c;
 	showSys = ncmds > 0;
+	if (ncmds && history)
+		run(1.5, NULL);	/* let the archive's replay arrive first */
 	for (int k = 0; k < ncmds; k++) {
 		sending = 1;
 		wq_command(c, cmds[k]);

@@ -50,7 +50,7 @@
 
 #define SEQ_WILL 2000000000L	/* the Last Will sorts after every live presence of its connection */
 
-enum { SUB_PRESENCE = 1, SUB_META, SUB_TYPING, SUB_INBOX, SUB_ROOMMSG, SUB_PIN, SUB_MOD, SUB_LOCK };
+enum { SUB_PRESENCE = 1, SUB_META, SUB_TYPING, SUB_INBOX, SUB_ROOMMSG, SUB_PIN, SUB_MOD, SUB_LOCK, SUB_NAME, SUB_PROFILE, SUB_BROKER };
 
 WqHooks wq_hooks;
 void (*wq_log)(struct mosquitto *, void *, int, const char *);
@@ -60,6 +60,8 @@ int myStatus = ST_ON, haveSpaceKey, connState, wantConn;
 char statusExtra[96];
 int wq_keep_history = 1, wq_want_history = 1, wq_quiet;
 char myDevice[12], wq_device_tag[8];
+char myNote[100];
+int wq_share_rooms = 1, wq_claim_name = 1, wq_names_enforced;
 struct mosquitto *mosq;
 Peer peers[256];
 int npeers;
@@ -241,7 +243,334 @@ static void x25519Pub(const unsigned char priv[32], unsigned char pub[32])
 	EVP_PKEY_free(k);
 }
 
-void wq_init(const char *keyfile)
+static unsigned char *seal(const unsigned char key[32], const char *aad, const void *data, int n, int *outlen);
+static unsigned char *unseal(const unsigned char key[32], const char *aad, const unsigned char *data, int len, int *outlen);
+
+/* ---- protected storage: with a local passphrase set, everything the core
+ * keeps on disk (identity, prekeys, room keys, name book, history) is sealed
+ * with a random storage key, and that key is sealed with the passphrase.
+ *   storage.key: "WMQTTSK1", salt, sealed key
+ *   other files: "WMQTTEF1", sealed contents
+ *   history:     one line each, "~" and the sealed line in hex */
+
+static unsigned char storeKey[32];
+static int storeOn;
+static int idKey(const char *pass, const unsigned char salt[16], unsigned char key[32]);
+
+static void storePath(char *p, size_t n)
+{
+	appDir(p, n);
+	strncat(p, "/storage.key", n - strlen(p) - 1);
+}
+
+int wq_storage_protected(void)
+{
+	char p[600];
+	storePath(p, sizeof p);
+	return access(p, F_OK) == 0;
+}
+
+int wq_storage_locked(void)
+{
+	return wq_storage_protected() && !storeOn;
+}
+
+int wq_storage_unlock(const char *pass)
+{
+	char p[600];
+	unsigned char buf[200], k[32];
+	storePath(p, sizeof p);
+	FILE *f = fopen(p, "rb");
+	size_t got = f ? fread(buf, 1, sizeof buf, f) : 0;
+	if (f)
+		fclose(f);
+	if (got != 8 + 16 + 60 || memcmp(buf, "WMQTTSK1", 8))
+		return 0;
+	idKey(pass ? pass : "", buf + 8, k);
+	int len;
+	unsigned char *key = unseal(k, "wmqtt-storage", buf + 24, (int)got - 24, &len);
+	memset(k, 0, sizeof k);
+	if (!key || len != 32) {
+		free(key);
+		return 0;
+	}
+	memcpy(storeKey, key, 32);
+	memset(key, 0, 32);
+	free(key);
+	storeOn = 1;
+	return 1;
+}
+
+/* a whole file, opened if it is sealed; NULL if missing or unreadable (*sealed tells which) */
+static unsigned char *loadFile(const char *path, size_t *len, int *sealed)
+{
+	FILE *f = fopen(path, "rb");
+	if (sealed)
+		*sealed = 0;
+	if (!f)
+		return NULL;
+	size_t cap = 4096, n = 0, r;
+	unsigned char *b = xmalloc(cap + 1);
+	while ((r = fread(b + n, 1, cap - n, f)) > 0) {
+		n += r;
+		if (n == cap) {
+			cap *= 2;
+			b = realloc(b, cap + 1);
+			if (!b)
+				abort();
+		}
+	}
+	fclose(f);
+	if (n >= 8 && !memcmp(b, "WMQTTEF1", 8)) {
+		if (sealed)
+			*sealed = 1;
+		int pl;
+		unsigned char *p = storeOn ? unseal(storeKey, "wmqtt-file", b + 8, (int)(n - 8), &pl) : NULL;
+		memset(b, 0, n);
+		free(b);
+		if (!p)
+			return NULL;
+		p = realloc(p, (size_t)pl + 1);
+		p[pl] = 0;
+		*len = (size_t)pl;
+		return p;
+	}
+	b[n] = 0;
+	*len = n;
+	return b;
+}
+
+/* writes a file whole (0600), sealed when storage is protected; the old one is overwritten first */
+static int saveFile(const char *path, const void *data, size_t len)
+{
+	char tmp[700];
+	snprintf(tmp, sizeof tmp, "%s.new", path);
+	mode_t old = umask(077);
+	FILE *f = fopen(tmp, "wb");
+	umask(old);
+	if (!f)
+		return 0;
+	int ok;
+	if (storeOn) {
+		int sl;
+		unsigned char *s = seal(storeKey, "wmqtt-file", data, (int)len, &sl);
+		ok = fwrite("WMQTTEF1", 1, 8, f) == 8 && fwrite(s, 1, (size_t)sl, f) == (size_t)sl;
+		free(s);
+	} else
+		ok = fwrite(data, 1, len, f) == len;
+	if (fclose(f))
+		ok = 0;
+	if (!ok) {
+		unlink(tmp);
+		return 0;
+	}
+	FILE *o = fopen(path, "r+");
+	if (o) {
+		fseek(o, 0, SEEK_END);
+		long sz = ftell(o);
+		rewind(o);
+		for (long i = 0; i < sz; i++)
+			fputc(0, o);
+		fclose(o);
+	}
+	return rename(tmp, path) == 0;
+}
+
+/* one history line as it is written: plain, or "~" and the sealed line in hex */
+static char *histEncode(const char *line)
+{
+	if (!storeOn)
+		return xstrdup(line);
+	int sl;
+	unsigned char *s = seal(storeKey, "wmqtt-hist", line, (int)strlen(line), &sl);
+	char *out = xmalloc((size_t)sl * 2 + 2);
+	out[0] = '~';
+	tohex(out + 1, s, (size_t)sl);
+	free(s);
+	return out;
+}
+
+/* reverses histEncode into out; 0 for a sealed line that cannot be opened */
+static int histDecode(const char *line, char *out, size_t n)
+{
+	if (line[0] != '~') {
+		scopy(out, n, line);
+		return 1;
+	}
+	size_t hl = strlen(line + 1) / 2;
+	if (!storeOn || hl < 28 || hl > 20000)
+		return 0;
+	unsigned char *b = xmalloc(hl);
+	int pl = 0;
+	unsigned char *p = unhex(b, hl, line + 1) ? unseal(storeKey, "wmqtt-hist", b, (int)hl, &pl) : NULL;
+	free(b);
+	if (!p)
+		return 0;
+	snprintf(out, n, "%.*s", pl, (char *)p);
+	free(p);
+	return 1;
+}
+
+static void prekPath(char *p, size_t n);
+
+/* every file the core keeps, for re-sealing when protection changes */
+typedef struct { char path[800]; unsigned char *data; size_t len; int hist; } Kept;
+
+static int collectKept(Kept **out, char *err, size_t en)
+{
+	char dir[600], p[800];
+	int n = 0, cap = 16;
+	Kept *k = xmalloc(sizeof *k * (size_t)cap);
+	const char *top[2];
+	char prek_[700];
+	prekPath(prek_, sizeof prek_);
+	top[0] = keyPath;
+	top[1] = prek_;
+	appDir(dir, sizeof dir);
+	DIR *d = opendir(dir);
+	struct dirent *e;
+	for (int pass = 0; pass < 2; pass++) {
+		if (pass == 0) {
+			for (int i = 0; i < 2; i++) {
+				scopy(k[n].path, sizeof k[0].path, top[i]);
+				k[n++].hist = 0;
+			}
+			continue;
+		}
+		while (d && (e = readdir(d))) {	/* each space folder */
+			if (e->d_name[0] == '.')
+				continue;
+			char sd[800];
+			struct stat st;
+			snprintf(sd, sizeof sd, "%s/%s", dir, e->d_name);
+			if (stat(sd, &st) || !S_ISDIR(st.st_mode))
+				continue;
+			DIR *s = opendir(sd);
+			struct dirent *f;
+			while (s && (f = readdir(s))) {
+				int hist = (!strncmp(f->d_name, "room-", 5) || !strncmp(f->d_name, "dm-", 3)) && endsWith(f->d_name, ".log");
+				if (!hist && strcmp(f->d_name, "known-nicks") && strcmp(f->d_name, "roomkeys"))
+					continue;
+				if (n == cap) {
+					cap *= 2;
+					k = realloc(k, sizeof *k * (size_t)cap);
+				}
+				snprintf(p, sizeof p, "%s/%s", sd, f->d_name);
+				scopy(k[n].path, sizeof k[0].path, p);
+				k[n++].hist = hist;
+			}
+			if (s)
+				closedir(s);
+		}
+	}
+	if (d)
+		closedir(d);
+	for (int i = 0; i < n; i++) {
+		int sealed;
+		k[i].data = loadFile(k[i].path, &k[i].len, &sealed);
+		if (!k[i].data && access(k[i].path, F_OK) == 0) {
+			snprintf(err, en, "cannot read %s", k[i].path);
+			for (int j = 0; j < i; j++)
+				free(k[j].data);
+			free(k);
+			return -1;
+		}
+		if (k[i].data && k[i].hist) {	/* decode each line into plain text */
+			char *plain = NULL, line[24000];
+			size_t pl = 0;
+			FILE *m = open_memstream(&plain, &pl);
+			char *save = NULL;
+			for (char *l = strtok_r((char *)k[i].data, "\n", &save); l; l = strtok_r(NULL, "\n", &save))
+				if (histDecode(l, line, sizeof line))
+					fprintf(m, "%s\n", line);
+			fclose(m);
+			free(k[i].data);
+			k[i].data = (unsigned char *)plain;
+			k[i].len = pl;
+		}
+	}
+	*out = k;
+	return n;
+}
+
+/* sets (passphrase) or removes (NULL or "") the local passphrase, re-sealing every kept file */
+int wq_storage_set(const char *pass, char *err, size_t en)
+{
+	char sp[600];
+	Kept *k;
+	if (wq_storage_locked()) {
+		scopy(err, en, "unlock first");
+		return 0;
+	}
+	if (pass && *pass && strlen(pass) < 8) {
+		scopy(err, en, "the passphrase needs at least 8 characters");
+		return 0;
+	}
+	int n = collectKept(&k, err, en);
+	if (n < 0)
+		return 0;
+	storePath(sp, sizeof sp);
+	if (pass && *pass) {
+		unsigned char salt[16], pk[32];
+		RAND_bytes(storeKey, 32);
+		RAND_bytes(salt, 16);
+		idKey(pass, salt, pk);
+		int sl;
+		unsigned char *s = seal(pk, "wmqtt-storage", storeKey, 32, &sl);
+		memset(pk, 0, sizeof pk);
+		unsigned char buf[200];
+		memcpy(buf, "WMQTTSK1", 8);
+		memcpy(buf + 8, salt, 16);
+		memcpy(buf + 24, s, (size_t)sl);
+		free(s);
+		storeOn = 0;	/* storage.key itself is not sealed again */
+		int ok = saveFile(sp, buf, 24 + (size_t)sl);
+		storeOn = ok;
+		if (!ok) {
+			snprintf(err, en, "cannot write %s", sp);
+			for (int i = 0; i < n; i++)
+				free(k[i].data);
+			free(k);
+			return 0;
+		}
+	} else {
+		storeOn = 0;
+		memset(storeKey, 0, sizeof storeKey);
+	}
+	int ok = 1;
+	for (int i = 0; i < n; i++) {
+		if (!k[i].data)
+			continue;
+		if (k[i].hist) {	/* line by line, so new lines can still be appended */
+			char *enc = NULL;
+			size_t el = 0;
+			FILE *m = open_memstream(&enc, &el);
+			char *save = NULL;
+			for (char *l = strtok_r((char *)k[i].data, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
+				char *e = histEncode(l);
+				fprintf(m, "%s\n", e);
+				free(e);
+			}
+			fclose(m);
+			int was = storeOn;
+			storeOn = 0;	/* history files are plain files of sealed lines */
+			ok &= saveFile(k[i].path, enc, el);
+			storeOn = was;
+			free(enc);
+		} else
+			ok &= saveFile(k[i].path, k[i].data, k[i].len);
+		memset(k[i].data, 0, k[i].len);
+		free(k[i].data);
+	}
+	free(k);
+	if (!(pass && *pass))
+		unlink(sp);
+	if (!ok)
+		scopy(err, en, "some files could not be rewritten");
+	return ok;
+}
+
+int wq_init(const char *keyfile)
 {
 	unsigned char raw[64], pub[32];
 	size_t len = 32;
@@ -251,19 +580,24 @@ void wq_init(const char *keyfile)
 		appDir(keyPath, sizeof keyPath);
 		strncat(keyPath, "/identity.key", sizeof keyPath - strlen(keyPath) - 1);
 	}
-	FILE *f = fopen(keyPath, "rb");
-	if (!f || fread(raw, 1, 64, f) != 64) {
+	if (wq_storage_locked())
+		return 0;	/* the caller asks for the local passphrase first */
+	size_t got = 0;
+	int sealed;
+	unsigned char *kb = loadFile(keyPath, &got, &sealed);
+	if (kb && got == 64)
+		memcpy(raw, kb, 64);
+	else if (!kb && access(keyPath, F_OK)) {	/* first start: a new identity */
 		RAND_bytes(raw, 64);
-		mode_t old = umask(077);
-		FILE *o = fopen(keyPath, "wb");
-		umask(old);
-		if (o) {
-			fwrite(raw, 1, 64, o);
-			fclose(o);
-		}
+		saveFile(keyPath, raw, 64);
+	} else {
+		free(kb);
+		return 0;	/* there, but unreadable: never replace someone's identity */
 	}
-	if (f)
-		fclose(f);
+	if (kb) {
+		memset(kb, 0, got);
+		free(kb);
+	}
 	signKey = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, NULL, raw, 32);
 	dhKey = EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, NULL, raw + 32, 32);
 	EVP_PKEY_get_raw_public_key(signKey, pub, &len);
@@ -299,6 +633,7 @@ void wq_init(const char *keyfile)
 	}
 	if (!*myNick)
 		level(myNick, sizeof myNick, getenv("USER") ? getenv("USER") : "guest", 0);
+	return 1;
 }
 
 /* ---- identity copies: the 64 key bytes sealed with a passphrase.
@@ -309,20 +644,24 @@ static unsigned char *unseal(const unsigned char key[32], const char *aad, const
 
 static int idKey(const char *pass, const unsigned char salt[16], unsigned char key[32])
 {
+	if (getenv("WMQTT_TEST_FAST_KDF"))	/* the test suite only: thousands of key derivations otherwise */
+		return PKCS5_PBKDF2_HMAC(pass, (int)strlen(pass), salt, 16, 1000, EVP_sha256(), 32, key) == 1;
 	return PKCS5_PBKDF2_HMAC(pass, (int)strlen(pass), salt, 16, 300000, EVP_sha256(), 32, key) == 1;
 }
 
 int wq_export_identity(const char *path, const char *pass, char *err, size_t n)
 {
 	unsigned char raw[64], salt[16], key[32];
-	FILE *f = fopen(keyPath, "rb");
-	if (!f || fread(raw, 1, 64, f) != 64) {
-		if (f)
-			fclose(f);
+	size_t kl = 0;
+	unsigned char *kb = loadFile(keyPath, &kl, NULL);
+	if (!kb || kl != 64) {
+		free(kb);
 		scopy(err, n, "cannot read this computer's identity");
 		return 0;
 	}
-	fclose(f);
+	memcpy(raw, kb, 64);
+	memset(kb, 0, 64);
+	free(kb);
 	if (!pass || strlen(pass) < 8) {
 		scopy(err, n, "the passphrase needs at least 8 characters");
 		return 0;
@@ -369,12 +708,7 @@ int wq_import_identity(const char *path, const char *pass, char *err, size_t n)
 	char old[660];
 	snprintf(old, sizeof old, "%s.old", keyPath);
 	rename(keyPath, old);
-	mode_t um = umask(077);
-	FILE *o = fopen(keyPath, "wb");
-	umask(um);
-	int ok = o && fwrite(raw, 1, 64, o) == 64;
-	if (o && fclose(o))
-		ok = 0;
+	int ok = saveFile(keyPath, raw, 64);
 	memset(raw, 0, 64);
 	free(raw);
 	if (!ok)
@@ -400,39 +734,29 @@ static void prekPath(char *p, size_t n)
 
 static void prekSave(void)
 {
-	char path[640], tmp[660], hex[65];
+	char path[640], hex[65], *buf = NULL;
+	size_t len = 0;
 	prekPath(path, sizeof path);
-	snprintf(tmp, sizeof tmp, "%s.new", path);
-	mode_t old = umask(077);
-	FILE *f = fopen(tmp, "w");
-	umask(old);
-	if (!f)
-		return;
+	FILE *f = open_memstream(&buf, &len);
 	for (int i = 0; i < nprek; i++) {
 		tohex(hex, prek[i].priv, 32);
 		fprintf(f, "%s\t%ld\t%s\n", prek[i].id, prek[i].created, hex);
 	}
 	memset(hex, 0, sizeof hex);
 	fclose(f);
-	/* overwrite the old file before it goes, so destroyed keys are not left in it */
-	FILE *o = fopen(path, "r+");
-	if (o) {
-		fseek(o, 0, SEEK_END);
-		long sz = ftell(o);
-		rewind(o);
-		for (long i = 0; i < sz; i++)
-			fputc(0, o);
-		fclose(o);
-	}
-	rename(tmp, path);
+	saveFile(path, buf, len);	/* overwrites the old file first, so destroyed keys are not left in it */
+	memset(buf, 0, len);
+	free(buf);
 }
 
 static void prekLoad(void)
 {
 	char path[640], line[256];
+	size_t bl = 0;
 	prekPath(path, sizeof path);
 	nprek = 0;
-	FILE *f = fopen(path, "r");
+	unsigned char *buf = loadFile(path, &bl, NULL);
+	FILE *f = buf ? fmemopen(buf, bl, "r") : NULL;
 	while (f && nprek < 16 && fgets(line, sizeof line, f)) {
 		char id[20], hex[80];
 		long created;
@@ -448,6 +772,10 @@ static void prekLoad(void)
 	memset(line, 0, sizeof line);
 	if (f)
 		fclose(f);
+	if (buf) {
+		memset(buf, 0, bl);
+		free(buf);
+	}
 }
 
 /* destroy expired prekeys, make a new one when the newest is a day old; 1 if the current one changed */
@@ -646,20 +974,36 @@ static void knownFresh(void)
 
 static void knownSave(void)
 {
-	char path[600];
+	char path[600], *buf = NULL;
+	size_t len = 0;
 	knownPath(path, sizeof path);
-	FILE *f = fopen(path, "w");
-	for (int i = 0; f && i < nknown; i++)
+	FILE *f = open_memstream(&buf, &len);
+	for (int i = 0; i < nknown; i++)
 		fprintf(f, "%s\t%s%s\n", known[i].nick, known[i].uid, known[i].verified ? "\tv" : "");
-	if (f)
-		fclose(f);
+	fclose(f);
+	saveFile(path, buf, len);
+	free(buf);
 	changedOnDisk(path, &knownSeen);
 }
 
 /* 1 if the nickname already belongs to a different key */
+static const char *regUid(const char *nick);
+
 static int knownCheck(const char *nick, const char *uid)
 {
 	knownFresh();
+	const char *ru = regUid(nick);
+	if (ru) {	/* the broker vouches for who this name belongs to: that beats first use */
+		if (strcmp(ru, uid))
+			return 1;
+		for (int i = 0; i < nknown; i++)
+			if (!strcasecmp(known[i].nick, nick) && strcmp(known[i].uid, uid)) {
+				scopy(known[i].uid, sizeof known[0].uid, uid);
+				known[i].verified = 0;
+				knownSave();
+			}
+		return 0;
+	}
 	for (int i = 0; i < nknown; i++)
 		if (!strcasecmp(known[i].nick, nick))
 			return strcmp(known[i].uid, uid) != 0;
@@ -689,9 +1033,11 @@ static void knownSet(const char *nick, const char *uid)
 static void knownLoad(void)
 {
 	char path[600], line[128];
+	size_t bl = 0;
 	knownPath(path, sizeof path);
 	nknown = 0;
-	FILE *f = fopen(path, "r");
+	unsigned char *kbuf = loadFile(path, &bl, NULL);
+	FILE *f = kbuf ? fmemopen(kbuf, bl, "r") : NULL;
 	while (f && nknown < 512 && fgets(line, sizeof line, f)) {
 		char *tab = strchr(line, '\t');
 		if (!tab)
@@ -707,6 +1053,7 @@ static void knownLoad(void)
 	}
 	if (f)
 		fclose(f);
+	free(kbuf);
 	changedOnDisk(path, &knownSeen);
 	knownSet(myNick, myUid);	/* our own name is ours on this machine */
 }
@@ -716,10 +1063,46 @@ static void knownLoad(void)
 
 typedef struct {
 	char room[40];
-	int epoch;
-	unsigned char key[32];
+	int epoch;		/* generation: a new one leaves people out */
+	long day;		/* the day (UTC, days since 1970) key belongs to */
+	unsigned char key[32];	/* chain value for that day; each day's comes from the one before */
 	char holders[2200];	/* uids with this key, comma separated */
 } RoomKey;
+
+#define KEY_KEEP_DAYS 8		/* older days' keys are forgotten: forward secrecy for locked rooms */
+
+static long today(void)
+{
+	return now_() / 86400;
+}
+
+/* the chain value for day d, moving forward from what we hold; 0 if d is before it */
+static int chainAt(const RoomKey *k, long d, unsigned char out[32])
+{
+	if (d < k->day || d > k->day + 4000)
+		return 0;
+	unsigned char in[13 + 32];
+	memcpy(out, k->key, 32);
+	for (long i = k->day; i < d; i++) {
+		memcpy(in, "wmqtt-ratchet", 13);
+		memcpy(in + 13, out, 32);
+		SHA256(in, sizeof in, out);
+	}
+	return 1;
+}
+
+/* the key that seals messages of day d */
+static int dayKey(const RoomKey *k, long d, unsigned char out[32])
+{
+	unsigned char c[32], in[12 + 32];
+	if (!chainAt(k, d, c))
+		return 0;
+	memcpy(in, "wmqtt-msgkey", 12);
+	memcpy(in + 12, c, 32);
+	SHA256(in, sizeof in, out);
+	memset(c, 0, sizeof c);
+	return 1;
+}
 
 static RoomKey *rks;
 static int nrks, caprks;
@@ -732,18 +1115,38 @@ static void rkPath(char *path, size_t n)
 
 static void rkSave(void)
 {
-	char path[600], hx[65];
+	char path[600], hx[65], *buf = NULL;
+	size_t len = 0;
 	rkPath(path, sizeof path);
-	mode_t old = umask(077);
-	FILE *f = fopen(path, "w");
-	umask(old);
-	for (int i = 0; f && i < nrks; i++) {
+	FILE *f = open_memstream(&buf, &len);
+	for (int i = 0; i < nrks; i++) {
 		tohex(hx, rks[i].key, 32);
-		fprintf(f, "%s\t%d\t%s\t%s\n", rks[i].room, rks[i].epoch, hx, rks[i].holders);
+		fprintf(f, "%s\t%d\t%ld\t%s\t%s\n", rks[i].room, rks[i].epoch, rks[i].day, hx, rks[i].holders);
 	}
-	if (f)
-		fclose(f);
+	fclose(f);
+	memset(hx, 0, sizeof hx);
+	saveFile(path, buf, len);
+	memset(buf, 0, len);
+	free(buf);
 	changedOnDisk(path, &rkSeen);
+}
+
+/* forget days older than KEY_KEEP_DAYS: move each chain forward and drop what it was */
+static int rkAdvance(void)
+{
+	int moved = 0;
+	long keep = today() - KEY_KEEP_DAYS;
+	for (int i = 0; i < nrks; i++)
+		if (rks[i].day < keep) {
+			unsigned char c[32];
+			if (chainAt(&rks[i], keep, c)) {
+				memcpy(rks[i].key, c, 32);
+				rks[i].day = keep;
+				moved = 1;
+			}
+			memset(c, 0, sizeof c);
+		}
+	return moved;
 }
 
 static void rkFresh(void)
@@ -773,9 +1176,17 @@ static RoomKey *rkFind(const char *room, int epoch)
 	return NULL;
 }
 
-static RoomKey *rkStore(const char *room, int epoch, const unsigned char key[32], const char *holders)
+static RoomKey *rkStore(const char *room, int epoch, long day, const unsigned char key[32], const char *holders)
 {
 	RoomKey *k = rkFind(room, epoch);
+	if (k && k->day < day) {	/* we hold an earlier day of the same chain: keep it */
+		unsigned char c[32];
+		if (chainAt(k, day, c) && !memcmp(c, key, 32)) {
+			scopy(k->holders, sizeof k->holders, holders);
+			rkSave();
+			return k;
+		}
+	}
 	if (!k) {
 		if (nrks == caprks) {
 			caprks = caprks ? caprks * 2 : 16;
@@ -789,6 +1200,7 @@ static RoomKey *rkStore(const char *room, int epoch, const unsigned char key[32]
 		k->epoch = epoch;
 	}
 	memcpy(k->key, key, 32);
+	k->day = day;
 	scopy(k->holders, sizeof k->holders, holders);
 	rkSave();
 	for (int i = 0; i < nconvs; i++)
@@ -800,17 +1212,26 @@ static RoomKey *rkStore(const char *room, int epoch, const unsigned char key[32]
 static void rkLoad(void)
 {
 	char path[600], line[2600];
+	size_t bl = 0;
 	rkPath(path, sizeof path);
 	nrks = 0;
-	FILE *f = fopen(path, "r");
+	unsigned char *rbuf = loadFile(path, &bl, NULL);
+	FILE *f = rbuf ? fmemopen(rbuf, bl, "r") : NULL;
 	while (f && fgets(line, sizeof line, f)) {
-		char *fld[4] = { 0 }, *sv = NULL;
+		char *fld[5] = { 0 }, *sv = NULL;
 		int n = 0;
 		line[strcspn(line, "\n")] = 0;
-		for (char *t = strtok_r(line, "\t", &sv); t && n < 4; t = strtok_r(NULL, "\t", &sv))
+		for (char *t = strtok_r(line, "\t", &sv); t && n < 5; t = strtok_r(NULL, "\t", &sv))
 			fld[n++] = t;
 		unsigned char key[32];
-		if (n < 3 || atoi(fld[1]) < 1 || !unhex(key, 32, fld[2]))
+		long day = today();
+		if (n >= 3 && strlen(fld[2]) == 64) {	/* 0.6: room generation key holders */
+			fld[4] = n > 3 ? fld[3] : NULL;
+			fld[3] = fld[2];
+			n = n > 3 ? 5 : 4;
+		} else if (n >= 4)
+			day = atol(fld[2]);
+		if (n < 4 || atoi(fld[1]) < 1 || !unhex(key, 32, fld[3]))
 			continue;
 		if (nrks == caprks) {
 			caprks = caprks ? caprks * 2 : 16;
@@ -822,12 +1243,19 @@ static void rkLoad(void)
 		memset(k, 0, sizeof *k);
 		level(k->room, sizeof k->room, fld[0], 1);
 		k->epoch = atoi(fld[1]);
+		k->day = day;
 		memcpy(k->key, key, 32);
-		scopy(k->holders, sizeof k->holders, n > 3 ? fld[3] : "");
+		scopy(k->holders, sizeof k->holders, n > 4 && fld[4] ? fld[4] : "");
 	}
 	if (f)
 		fclose(f);
+	if (rbuf) {
+		memset(rbuf, 0, bl);
+		free(rbuf);
+	}
 	changedOnDisk(path, &rkSeen);
+	if (rkAdvance())
+		rkSave();
 	for (int i = 0; i < nconvs; i++)
 		if (convs[i]->isRoom)
 			convs[i]->keyEpoch = rkNewest(convs[i]->name);
@@ -926,6 +1354,7 @@ static void status(void)
 }
 
 static int noHist;	/* addMsg: do not write this one to history yet */
+static int addPoll;	/* addMsg: the message being added is a poll with this many options */
 
 static Msg *pushMsg(Conv *c)
 {
@@ -981,15 +1410,24 @@ static void histWrite(Conv *c, long ts, const char *uid, const char *nick, int f
 	if (!wq_keep_history)
 		return;
 	historyPath(c, path, sizeof path);
-	FILE *f = fopen(path, "a");
-	if (!f)
-		return;
-	fprintf(f, "%ld\t%s\t%s\t%d\t%s\t%s\t%s\t", ts, *uid ? uid : "-", *nick ? nick : "-", flags, *mid ? mid : "-",
+	char *line = NULL;
+	size_t ll = 0;
+	FILE *m = open_memstream(&line, &ll);
+	fprintf(m, "%ld\t%s\t%s\t%d\t%s\t%s\t%s\t", ts, *uid ? uid : "-", *nick ? nick : "-", flags, *mid ? mid : "-",
 		op && *op ? op : "-", ref && *ref ? ref : "-");
 	for (const char *p = text; p && *p; p++)
-		fputc(*p == '\n' || *p == '\t' || *p == '\r' ? ' ' : *p, f);
-	fputc('\n', f);
-	fclose(f);
+		fputc(*p == '\n' || *p == '\t' || *p == '\r' ? ' ' : *p, m);
+	fclose(m);
+	char *enc = histEncode(line);
+	free(line);
+	mode_t old = umask(077);
+	FILE *f = fopen(path, "a");
+	umask(old);
+	if (f) {
+		fprintf(f, "%s\n", enc);
+		fclose(f);
+	}
+	free(enc);
 }
 
 /* apply an edit, deletion or reaction to the message it refers to */
@@ -1014,7 +1452,28 @@ static int applyOp(Conv *c, const char *op, const char *ref, const char *uid, co
 		t->text = xstrdup("");
 		free(t->file);
 		t->file = NULL;
+		free(t->votes);
+		t->votes = NULL;
+		t->nvotes = 0;
 		t->nreact = 0;
+	} else if (!strcmp(op, "vote")) {	/* one vote each; a new one replaces the old */
+		int choice = atoi(text);
+		if (!t->poll || t->deleted || choice < 1 || choice > t->poll)
+			return 0;
+		int k;
+		for (k = 0; k < t->nvotes && strcmp(t->votes[k].uid, uid); k++) ;
+		if (k == t->nvotes) {
+			if (t->nvotes >= 200)
+				return 0;
+			t->votes = realloc(t->votes, sizeof *t->votes * (size_t)(t->nvotes + 1));
+			if (!t->votes)
+				abort();
+			t->nvotes++;
+			scopy(t->votes[k].uid, sizeof t->votes[0].uid, uid);
+		} else if (t->votes[k].choice == choice)
+			return 0;
+		scopy(t->votes[k].nick, sizeof t->votes[0].nick, nick);
+		t->votes[k].choice = choice;
 	} else if (!strcmp(op, "react")) {
 		if (t->deleted || !*text)
 			return 0;
@@ -1037,7 +1496,7 @@ static int applyOp(Conv *c, const char *op, const char *ref, const char *uid, co
 
 static void historyLoad(Conv *c)
 {
-	char path[600], line[4096];
+	char path[600], raw[24000], line[12000];
 	if (!wq_keep_history)
 		return;
 	historyPath(c, path, sizeof path);
@@ -1045,13 +1504,15 @@ static void historyLoad(Conv *c)
 	if (!f)
 		return;
 	int total = 0;
-	while (fgets(line, sizeof line, f))
+	while (fgets(raw, sizeof raw, f))
 		total++;
 	rewind(f);
-	for (int i = 0; fgets(line, sizeof line, f); i++) {
+	for (int i = 0; fgets(raw, sizeof raw, f); i++) {
 		if (i < total - HISTORY_LOAD * 2)
 			continue;
-		line[strcspn(line, "\n")] = 0;
+		raw[strcspn(raw, "\n")] = 0;
+		if (!histDecode(raw, line, sizeof line))
+			continue;
 		char *fld[8] = { 0 }, *s = line;
 		int nf = 0;
 		for (; nf < 8 && s; nf++) {
@@ -1081,8 +1542,14 @@ static void historyLoad(Conv *c)
 		scopy(m->nick, sizeof m->nick, fld[2]);
 		m->mine = atoi(fld[3]) & 1;
 		m->trust = atoi(fld[3]) >> 1 & 3;
+		m->poll = atoi(fld[3]) >> 4 & 15;
 		m->acked = 1;
 		m->text = xstrdup(fld[7]);
+		const char *sv = strstr(m->text, ", saved as /");	/* pictures show again after a restart */
+		if (sv)
+			m->file = xstrdup(sv + 11);
+		else if (m->mine && (sv = strstr(m->text, "), from /")))
+			m->file = xstrdup(sv + 8);
 	}
 	fclose(f);
 	for (int i = 1; i < c->n; i++) {	/* archive replays are appended late: order by time */
@@ -1168,6 +1635,7 @@ static Msg *addMsg(Conv *c, const char *uid, const char *nick, const char *text,
 	scopy(m->mid, sizeof m->mid, mid);
 	scopy(m->ref, sizeof m->ref, ref);
 	m->trust = trust;
+	m->poll = addPoll;
 	scopy(m->uid, sizeof m->uid, uid);
 	scopy(m->nick, sizeof m->nick, nick);
 	m->text = xstrdup(text);
@@ -1182,7 +1650,7 @@ static Msg *addMsg(Conv *c, const char *uid, const char *nick, const char *text,
 	m->burnAt = burnAt;
 	m->acked = live ? 0 : 1;
 	if (!sys && !burnAt && !noHist)
-		histWrite(c, (long)m->ts, uid, nick, mine | trust << 1, mid, NULL, ref, text);
+		histWrite(c, (long)m->ts, uid, nick, mine | trust << 1 | addPoll << 4, mid, NULL, ref, text);
 	if (!live) {	/* a replay from an archive: slot it in by time */
 		Msg t = *m;
 		int j = c->n - 1;
@@ -1323,6 +1791,11 @@ static void subscribeAll(void)
 	sub(t, 1, MQTT_SUB_OPT_SEND_RETAIN_ALWAYS, SUB_META);
 	snprintf(t, sizeof t, "%s/user/%s/#", base, myUid);
 	sub(t, 2, MQTT_SUB_OPT_SEND_RETAIN_NEVER, SUB_INBOX);
+	snprintf(t, sizeof t, "%s/name/+", base);
+	sub(t, 1, MQTT_SUB_OPT_SEND_RETAIN_ALWAYS, SUB_NAME);
+	snprintf(t, sizeof t, "%s/profile/+", base);
+	sub(t, 1, MQTT_SUB_OPT_SEND_RETAIN_ALWAYS, SUB_PROFILE);
+	sub("wmqtt/_broker/names", 1, MQTT_SUB_OPT_SEND_RETAIN_ALWAYS, SUB_BROKER);
 	for (int i = 0; i < nconvs; i++)
 		if (convs[i]->isRoom && convs[i]->joined)
 			subRoom(convs[i], 1);
@@ -1449,11 +1922,13 @@ static void requestHistory(Conv *c)
 typedef struct {
 	char uid[20], nick[40], mid[24], pk[65], xk[65], sig[129], room[40], file[80];
 	char ts[24], op[12], ref[24], eph[65], preid[20], pre[65], conn[24], seq[24], dev[16];
-	char fid[24], sha[65], epoch[12], to[20], wraps[2400];
-	int burn, part, parts;
+	char fid[24], sha[65], epoch[24], to[20], wraps[2400], rooms[400];
+	int burn, part, parts, poll;
 	long size;
 } Hdr;
 
+static int sendItem(Conv *c, const char *op, const char *ref, const void *data, int dlen, const Hdr *fx, int burn, int asMod,
+		    char mid[24], int *pmid);
 static void msgExtra(const Hdr *h, char *out, size_t n);
 static int fileSha(const char *path, char out[65], long *size);
 static void uploadPump(void);
@@ -1474,7 +1949,7 @@ static void readHdr(const mosquitto_property *props, Hdr *h)
 			{ "eph", h->eph, sizeof h->eph }, { "preid", h->preid, sizeof h->preid }, { "pre", h->pre, sizeof h->pre },
 			{ "conn", h->conn, sizeof h->conn }, { "seq", h->seq, sizeof h->seq }, { "dev", h->dev, sizeof h->dev },
 			{ "fid", h->fid, sizeof h->fid }, { "sha", h->sha, sizeof h->sha }, { "epoch", h->epoch, sizeof h->epoch },
-			{ "wraps", h->wraps, sizeof h->wraps }, { "to", h->to, sizeof h->to },
+			{ "wraps", h->wraps, sizeof h->wraps }, { "to", h->to, sizeof h->to }, { "rooms", h->rooms, sizeof h->rooms },
 		};
 		if (!strcmp(k, "uid"))
 			level(h->uid, sizeof h->uid, v, 0);
@@ -1486,6 +1961,8 @@ static void readHdr(const mosquitto_property *props, Hdr *h)
 			h->part = atoi(v);
 		else if (!strcmp(k, "parts"))
 			h->parts = atoi(v);
+		else if (!strcmp(k, "poll"))
+			h->poll = atoi(v);
 		else if (!strcmp(k, "size"))
 			h->size = atol(v);
 		else
@@ -1535,11 +2012,16 @@ static unsigned char *openBytes(const struct mosquitto_message *msg, const mosqu
 		if (!out)
 			*why = haveSpaceKey ? "[encrypted with a different passphrase]" : "[encrypted: enter the space passphrase]";
 	} else if (ct && !strcmp(ct, CT_ROOM)) {
-		RoomKey *k = rkFind(h->room[0] ? h->room : aad + 1, atoi(h->epoch));
-		if (k)
-			out = unseal(k->key, aad, msg->payload, msg->payloadlen, len);
+		RoomKey *k = rkFind(aad + 1, atoi(h->epoch));
+		const char *dot = strchr(h->epoch, '.');
+		unsigned char dk[32];
+		int have = k && dot && dayKey(k, atol(dot + 1), dk);
+		if (have)
+			out = unseal(dk, aad, msg->payload, msg->payloadlen, len);
+		memset(dk, 0, sizeof dk);
 		if (!out)
-			*why = k ? "[could not decrypt this locked-room message]" : "[locked room: you do not have the key for this message]";
+			*why = have ? "[could not decrypt this locked-room message]" : k ? "[locked room: this day's key was forgotten or not given to you]"
+				: "[locked room: you do not have the key for this message]";
 	} else if (ct && !strcmp(ct, CT_DM)) {
 		/* find the wrap made for one of this computer's prekeys, open the content key, then the message */
 		unsigned char eph[32];
@@ -1756,8 +2238,15 @@ static void takeRoomKey(const Hdr *h, const char *text)
 	char room[40], hold[2200] = "";
 	unsigned char key[32];
 	level(room, sizeof room, h->ref, 1);
+	/* "generation:day:key:holders" (0.6 sent "generation:key:holders") */
 	const char *a = strchr(text, ':'), *b = a ? strchr(a + 1, ':') : NULL;
 	int epoch = atoi(text);
+	long day = today();
+	if (a && b && b - a - 1 < 64) {
+		day = atol(a + 1);
+		a = b;
+		b = strchr(a + 1, ':');
+	}
 	if (!*room || !a || epoch < 1 || (b ? b - a - 1 : (long)strlen(a + 1)) != 64)
 		return;
 	char hx[65];
@@ -1771,8 +2260,8 @@ static void takeRoomKey(const Hdr *h, const char *text)
 		if (!isxdigit((unsigned char)*p) && *p != ',')
 			*p = ',';
 	RoomKey *old = rkFind(room, epoch);
-	int fresh = !old || memcmp(old->key, key, 32);
-	rkStore(room, epoch, key, hold);
+	int fresh = !old;
+	rkStore(room, epoch, day, key, hold);
 	char ck[80];
 	snprintf(ck, sizeof ck, "#%s", room);
 	Conv *c = wq_find(ck);
@@ -1843,7 +2332,9 @@ static void chatArrived(Conv *c, const struct mosquitto_message *msg, const mosq
 	}
 	int mine = !strcmp(h->uid, myUid) && trust == TRUST_OK;
 	time_t ts = live ? 0 : (time_t)atol(h->ts);
+	addPoll = h->poll >= 2 && h->poll <= 10 && !*h->file ? h->poll : 0;
 	Msg *added = addMsg(c, h->uid, h->nick, text, mine, 0, burnAt, h->mid, trust, h->ref, ts, live);
+	addPoll = 0;
 	free(text);
 	if (live && added->file && !mine && wq_hooks.event)
 		wq_hooks.event(c, "file");
@@ -1966,9 +2457,310 @@ static void onPresence(const struct mosquitto_message *msg, const Hdr *h, const 
 	lists();
 }
 
+/* ------------------------------------------------ account names and profiles
+ *   B/name/<account>   retained, the uid that account's owner uses.  The broker
+ *                      lets only that account publish there (wmqtt-signup
+ *                      --setup), and wmqtt/_broker/names says it does.
+ *   B/profile/<uid>    retained, signed: status text, and the public rooms we are in */
+
+static struct { char account[64]; char uid[20]; } names[512];
+static int nnames;
+
+static const char *regUid(const char *nick)
+{
+	for (int i = 0; wq_names_enforced && i < nnames; i++)
+		if (!strcasecmp(names[i].account, nick))
+			return names[i].uid;
+	return NULL;
+}
+
+const char *wq_name_owner(const char *nick)
+{
+	for (int i = 0; wq_names_enforced && nick && i < nnames; i++)
+		if (!strcasecmp(names[i].account, nick))
+			return names[i].account;
+	return NULL;
+}
+
+static void accountsToPeers(void)
+{
+	for (int i = 0; i < npeers; i++) {
+		Peer *p = &peers[i];
+		p->account[0] = 0;
+		for (int k = 0; wq_names_enforced && k < nnames; k++)
+			if (!strcmp(names[k].uid, p->uid))
+				scopy(p->account, sizeof p->account, names[k].account);
+		p->clash = knownCheck(p->nick, p->uid);
+	}
+}
+
+static void onName(const struct mosquitto_message *msg, const Hdr *h, const char *account, const char *body)
+{
+	char acc[64], uid[20];
+	int stale;
+	scopy(acc, sizeof acc, account);
+	level(uid, sizeof uid, body, 0);
+	int k;
+	for (k = 0; k < nnames && strcmp(names[k].account, acc); k++) ;
+	if (!msg->payloadlen) {	/* the binding was removed */
+		if (k < nnames)
+			names[k] = names[--nnames];
+		accountsToPeers();
+		lists();
+		return;
+	}
+	/* signed by the key it names: the account's owner agreed to this key */
+	if (strlen(uid) != 16 || strcmp(h->uid, uid) || checkSender(h, "name", acc, "", msg->payload, msg->payloadlen, &stale) == TRUST_UNSIGNED)
+		return;
+	if (k == nnames) {
+		if (nnames == 512)
+			return;
+		nnames++;
+	}
+	scopy(names[k].account, sizeof names[0].account, acc);
+	scopy(names[k].uid, sizeof names[0].uid, uid);
+	accountsToPeers();
+	lists();
+}
+
+static void pubName(void)
+{
+	char t[200];
+	if (!wq_claim_name || !*conn.user || strpbrk(conn.user, "/+#") || connState != 2)
+		return;
+	snprintf(t, sizeof t, "%s/name/%s", base, conn.user);
+	mosquitto_property *p = idProps("name");
+	textProps(&p);
+	signProps(&p, "name", conn.user, NULL, NULL, "", myUid, (int)strlen(myUid));
+	pubn(t, myUid, (int)strlen(myUid), 1, 1, p, NULL, 0);	/* refused unless the account is ours: that is the point */
+}
+
+static void sharedRooms(char *out, size_t n)
+{
+	out[0] = 0;
+	for (int i = 0; wq_share_rooms && i < nconvs; i++) {
+		Conv *c = convs[i];
+		if (!c->isRoom || !c->joined || c->denied || c->lockEpoch)
+			continue;	/* private and locked rooms stay private */
+		if (strlen(out) + strlen(c->name) + 2 >= n)
+			break;
+		if (*out)
+			strcat(out, ",");
+		strcat(out, c->name);
+	}
+}
+
+static void pubProfileNow(int force)
+{
+	char t[200], rooms[400];
+	if ((wq_quiet && !force) || connState != 2)
+		return;
+	sharedRooms(rooms, sizeof rooms);
+	snprintf(t, sizeof t, "%s/profile/%s", base, myUid);
+	mosquitto_property *p = idProps("profile");
+	textProps(&p);
+	if (*rooms)
+		mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, "rooms", rooms);
+	/* a format byte first: an empty retained payload would delete the profile */
+	char body[110];
+	snprintf(body, sizeof body, "1%s", myNote);
+	signProps(&p, "profile", "profile", NULL, NULL, rooms, body, (int)strlen(body));
+	mosquitto_property_add_int32(&p, MQTT_PROP_MESSAGE_EXPIRY_INTERVAL, 30 * 86400);
+	pubn(t, body, (int)strlen(body), 1, 1, p, NULL, 0);
+}
+
+static void pubProfile(void)
+{
+	pubProfileNow(0);
+}
+
+static void onProfile(const struct mosquitto_message *msg, const Hdr *h, const char *uid, const char *body)
+{
+	char u[20];
+	int stale;
+	if (!strcmp(uid, myUid) || msg->payloadlen < 1 || body[0] != '1')
+		return;
+	uidOf(h->pk, u);
+	if (strcmp(u, uid) || strcmp(h->uid, uid) || checkSender(h, "profile", "profile", h->rooms, msg->payload, msg->payloadlen, &stale) == TRUST_UNSIGNED)
+		return;
+	Peer *p = wq_peer(uid);
+	if (!p) {
+		if (npeers >= 256)
+			return;
+		p = &peers[npeers++];
+		memset(p, 0, sizeof *p);
+		scopy(p->uid, sizeof p->uid, uid);
+		scopy(p->nick, sizeof p->nick, h->nick);
+		scopy(p->pk, sizeof p->pk, h->pk);
+		scopy(p->xk, sizeof p->xk, h->xk);
+		p->clash = knownCheck(p->nick, p->uid);
+	}
+	scopy(p->note, sizeof p->note, body + 1);
+	for (char *c = p->note; *c; c++)
+		if ((unsigned char)*c < 32)
+			*c = ' ';
+	level(p->rooms, sizeof p->rooms, h->rooms, 2);
+	for (int k = 0; wq_names_enforced && k < nnames; k++)
+		if (!strcmp(names[k].uid, p->uid))
+			scopy(p->account, sizeof p->account, names[k].account);
+	lists();
+}
+
+void wq_set_note(const char *text)
+{
+	scopy(myNote, sizeof myNote, text ? text : "");
+	for (char *c = myNote; *c; c++)
+		if ((unsigned char)*c < 32)
+			*c = ' ';
+	pubProfileNow(1);
+}
+
+static int inList(const char *list, const char *item)
+{
+	size_t n = strlen(item);
+	for (const char *p = list; (p = strstr(p, item)); p += n)
+		if ((p == list || p[-1] == ',') && (p[n] == ',' || !p[n]))
+			return 1;
+	return 0;
+}
+
+int wq_directory(WqRoomInfo *out, int max)
+{
+	int n = 0;
+	for (int i = 0; i < nconvs && n < max; i++) {
+		Conv *c = convs[i];
+		if (!c->isRoom)
+			continue;
+		WqRoomInfo *r = &out[n++];
+		memset(r, 0, sizeof *r);
+		scopy(r->room, sizeof r->room, c->name);
+		scopy(r->topic, sizeof r->topic, c->topic);
+		r->joined = c->joined;
+		r->locked = c->lockEpoch > 0;
+		r->private_ = c->denied;
+		r->here = c->joined && !c->denied;
+		for (int k = 0; k < npeers; k++)
+			if (peers[k].status != ST_OFF && inList(peers[k].rooms, c->name))
+				r->here++;
+	}
+	for (int k = 0; k < npeers; k++) {	/* rooms only others mention */
+		if (peers[k].status == ST_OFF)
+			continue;
+		char list[400], *sv = NULL;
+		scopy(list, sizeof list, peers[k].rooms);
+		for (char *name = strtok_r(list, ",", &sv); name && n < max; name = strtok_r(NULL, ",", &sv)) {
+			int j;
+			for (j = 0; j < n && strcmp(out[j].room, name); j++) ;
+			if (j < n)
+				continue;
+			char key[80];
+			snprintf(key, sizeof key, "#%s", name);
+			if (wq_find(key))
+				continue;
+			WqRoomInfo *r = &out[n++];
+			memset(r, 0, sizeof *r);
+			scopy(r->room, sizeof r->room, name);
+			for (int q = 0; q < npeers; q++)
+				if (peers[q].status != ST_OFF && inList(peers[q].rooms, name))
+					r->here++;
+		}
+	}
+	for (int i = 1; i < n; i++) {	/* busiest first, then by name */
+		WqRoomInfo t = out[i];
+		int j = i;
+		for (; j > 0 && (out[j - 1].here < t.here || (out[j - 1].here == t.here && strcmp(out[j - 1].room, t.room) > 0)); j--)
+			out[j] = out[j - 1];
+		out[j] = t;
+	}
+	return n;
+}
+
+/* ------------------------------------------------------------ polls, threads */
+
+int wq_in_thread(Conv *c, const Msg *m, const char *root)
+{
+	const char *ref = m->ref;
+	for (int hop = 0; c && *ref && hop < 30; hop++) {
+		if (!strcmp(ref, root))
+			return 1;
+		Msg *up = wq_msg(c, ref);
+		if (!up)
+			return 0;
+		ref = up->ref;
+	}
+	return 0;
+}
+
+int wq_replies(Conv *c, const char *root)
+{
+	int n = 0;
+	for (int i = 0; c && *root && i < c->n; i++)
+		if (!c->m[i].sys && !c->m[i].deleted && wq_in_thread(c, &c->m[i], root))
+			n++;
+	return n;
+}
+
+
+Msg *wq_send_poll(Conv *c, const char *question, const char **options, int n)
+{
+	char text[1500], mid[24];
+	if (n < 2 || n > 10) {
+		wq_sys(c, "A poll needs 2 to 10 options: /poll question | option | option");
+		return NULL;
+	}
+	scopy(text, sizeof text, question);
+	for (int i = 0; i < n; i++)
+		snprintf(text + strlen(text), sizeof text - strlen(text), " | %s", options[i]);
+	for (char *p = text; *p; p++)
+		if ((unsigned char)*p < 32)
+			*p = ' ';
+	if (!c || (c->isRoom && !c->joined) || c->denied || !mosq) {
+		wq_sys(c, !mosq ? "Not connected." : "Join this room first.");
+		return NULL;
+	}
+	Hdr fx;
+	memset(&fx, 0, sizeof fx);
+	fx.poll = n;
+	int pmid = 0;
+	int rc = sendItem(c, "", "", text, (int)strlen(text), &fx, 0, 0, mid, &pmid);
+	if (rc < 0)
+		return NULL;
+	addPoll = n;
+	Msg *m = addMsg(c, myUid, myNick, text, 1, 0, 0, mid, 0, "", 0, 1);
+	addPoll = 0;
+	m->pubmid = pmid;
+	return m;
+}
+
+int wq_vote(Conv *c, Msg *poll, int choice)
+{
+	char v[8];
+	if (!poll || !poll->poll || choice < 1 || choice > poll->poll) {
+		wq_sys(c, poll && poll->poll ? "That poll has options 1 to %d." : "No poll here to vote in.", poll ? poll->poll : 0);
+		return 0;
+	}
+	snprintf(v, sizeof v, "%d", choice);
+	wq_send(c, "vote", poll->mid, v, (int)strlen(v), NULL, 0, NULL, 0);
+	return 1;
+}
+
+static Msg *lastPoll(Conv *c, const char *nick)
+{
+	for (int i = c ? c->n - 1 : -1; i >= 0; i--)
+		if (c->m[i].poll && !c->m[i].deleted && (!nick || !strcasecmp(c->m[i].nick, nick)))
+			return &c->m[i];
+	return NULL;
+}
+
 static void on_message(struct mosquitto *mq, void *o, const struct mosquitto_message *msg, const mosquitto_property *props)
 {
 	(void)mq; (void)o;
+	if (!strcmp(msg->topic, "wmqtt/_broker/names")) {	/* only wmqtt-signup may publish this */
+		wq_names_enforced = msg->payloadlen == 8 && !memcmp(msg->payload, "enforced", 8);
+		accountsToPeers();
+		lists();
+		return;
+	}
 	size_t bl = strlen(base);
 	if (strncmp(msg->topic, base, bl) || msg->topic[bl] != '/')
 		return;
@@ -1986,6 +2778,10 @@ static void on_message(struct mosquitto *mq, void *o, const struct mosquitto_mes
 	if (!sid) {		/* broker without subscription identifiers */
 		if (!strcmp(lv[0], "presence"))
 			sid = SUB_PRESENCE;
+		else if (!strcmp(lv[0], "name"))
+			sid = SUB_NAME;
+		else if (!strcmp(lv[0], "profile"))
+			sid = SUB_PROFILE;
 		else if (!strcmp(lv[0], "user"))
 			sid = SUB_INBOX;
 		else if (nl >= 3 && !strcmp(lv[2], "meta"))
@@ -2038,6 +2834,12 @@ static void on_message(struct mosquitto *mq, void *o, const struct mosquitto_mes
 		lists();
 		break;
 	}
+	case SUB_NAME:
+		onName(msg, &h, lv[1], body);
+		break;
+	case SUB_PROFILE:
+		onProfile(msg, &h, uid, body);
+		break;
 	case SUB_LOCK: {	/* a locked room announces the generation of its key */
 		Conv *c = nl >= 3 ? wq_room(lv[1]) : NULL;
 		int stale, ep = atoi(body);
@@ -2084,7 +2886,7 @@ static void on_message(struct mosquitto *mq, void *o, const struct mosquitto_mes
 			char ctx[40], to[20];
 			level(to, sizeof to, h.to, 0);
 			int copy = !strcmp(h.uid, myUid) && *to && !strcmp(lv[1], myUid);	/* sent from our other computer */
-			if (!strcmp(h.uid, myUid) && !copy)
+			if (!strcmp(h.uid, myUid) && !copy && strcmp(h.op, "roomkey"))
 				return;
 			const char *other = copy ? to : h.uid;
 			snprintf(ctx, sizeof ctx, "@%s", copy ? to : myUid);
@@ -2200,6 +3002,8 @@ static void on_connect(struct mosquitto *m, void *o, int rc, int flags, const mo
 	if (!resumed || !subsDone)
 		subscribeAll();
 	publishPresence(myStatus);
+	pubName();
+	pubProfile();
 	for (int i = 0; i < nconvs; i++)
 		requestHistory(convs[i]);
 	if (wq_hooks.connected)
@@ -2330,6 +3134,7 @@ void wq_set_space(const char *space, const char *phrase)
 			for (int j = 0; j < convs[i]->n; j++) {
 				free(convs[i]->m[j].text);
 				free(convs[i]->m[j].file);
+				free(convs[i]->m[j].votes);
 			}
 			free(convs[i]->m);
 			free(convs[i]);
@@ -2433,6 +3238,8 @@ void wq_loop(void)
 	time_t now = time(NULL);
 	if (now - lastMaint >= 60) {	/* rotate and destroy prekeys on schedule */
 		lastMaint = now;
+		if (*base && nrks && rkAdvance())	/* and forget locked rooms' old days */
+			rkSave();
 		if (*base && prekMaintain() && connState == 2) {
 			publishPresence(myStatus);
 			setWill();
@@ -2474,6 +3281,8 @@ static void msgExtra(const Hdr *h, char *out, size_t n)
 {
 	snprintf(out, n, "%s|%s|%s|%s|%s|%d|%d|%ld|%s|%s", h->file, h->eph, h->wraps, h->epoch, h->fid, h->part, h->parts,
 		 h->size, h->sha, h->to);
+	if (h->poll)	/* added only when set, so other messages are signed as 0.6 signs them */
+		snprintf(out + strlen(out), n - strlen(out), "|poll=%d", h->poll);
 }
 
 static int hasPrekey(const Peer *p)
@@ -2532,6 +3341,10 @@ static mosquitto_property *itemProps(const char *mid, const char *ctype, const H
 	for (size_t i = 0; i < sizeof s / sizeof s[0]; i++)
 		if (*s[i].v)
 			mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, s[i].k, s[i].v);
+	if (x->poll) {
+		snprintf(num, sizeof num, "%d", x->poll);
+		mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, "poll", num);
+	}
 	if (x->parts) {
 		snprintf(num, sizeof num, "%d", x->part);
 		mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, "part", num);
@@ -2574,9 +3387,11 @@ static int sendItem(Conv *c, const char *op, const char *ref, const void *data, 
 		x.part = fx->part;
 		x.parts = fx->parts;
 		x.size = fx->size;
+		x.poll = fx->poll;
 	}
 	scopy(ctx, sizeof ctx, c->key);
-	Peer *pp = c->isRoom ? NULL : wq_peer(c->key + 1);
+	int toSelf = !c->isRoom && !strcmp(c->key + 1, myUid);	/* to our own other computers (room keys) */
+	Peer *pp = c->isRoom ? NULL : toSelf ? &selfPeer : wq_peer(c->key + 1);
 	if (c->isRoom) {
 		int ep = rkNewest(c->name);
 		if (c->lockEpoch > ep) {
@@ -2585,9 +3400,14 @@ static int sendItem(Conv *c, const char *op, const char *ref, const void *data, 
 			return -1;
 		}
 		if (ep) {
-			ct = seal(rkFind(c->name, ep)->key, ctx, data, dlen, &len);
+			RoomKey *rk = rkFind(c->name, ep);
+			long d = today() > rk->day ? today() : rk->day;
+			unsigned char dk[32];
+			dayKey(rk, d, dk);
+			ct = seal(dk, ctx, data, dlen, &len);
+			memset(dk, 0, sizeof dk);
 			ctype = CT_ROOM;
-			snprintf(x.epoch, sizeof x.epoch, "%d", ep);
+			snprintf(x.epoch, sizeof x.epoch, "%d.%ld", ep, d);
 		} else if (haveSpaceKey) {
 			ct = seal(spaceKey, ctx, data, dlen, &len);
 			ctype = CT_SPACE;
@@ -2621,7 +3441,7 @@ static int sendItem(Conv *c, const char *op, const char *ref, const void *data, 
 		Hdr y = x;
 		y.wraps[0] = 0;
 		scopy(y.to, sizeof y.to, pp->uid);
-		if (rc == MOSQ_ERR_SUCCESS && addWraps(y.wraps, sizeof y.wraps, &selfPeer, epriv, y.eph, K)) {
+		if (rc == MOSQ_ERR_SUCCESS && !toSelf && addWraps(y.wraps, sizeof y.wraps, &selfPeer, epriv, y.eph, K)) {
 			mosquitto_property *q = itemProps(mid, ctype, &y, ctx, op, ref, wire, len, burn, 0);
 			snprintf(t, sizeof t, "%s/user/%s/dm", base, myUid);
 			pubn(t, wire, len, 2, 0, q, NULL, 0);
@@ -2905,6 +3725,7 @@ void wq_join(const char *name)
 		if (connState == 2)
 			subRoom(c, 1);
 		requestHistory(c);
+		pubProfile();
 	}
 	cur = c;
 	c->unread = 0;
@@ -2918,6 +3739,7 @@ void wq_leave(Conv *c)
 	c->joined = 0;
 	if (connState == 2)
 		subRoom(c, 0);
+	pubProfile();
 	lists();
 }
 
@@ -2962,7 +3784,7 @@ static void search(Conv *out, const char *query)
 	while (d && (e = readdir(d))) {
 		if (!endsWith(e->d_name, ".log"))
 			continue;
-		char path[800], where[80], line[4096];
+		char path[800], where[80], line[12000], raw[24000];
 		int room = !strncmp(e->d_name, "room-", 5);
 		if (!room && strncmp(e->d_name, "dm-", 3))
 			continue;
@@ -2977,8 +3799,10 @@ static void search(Conv *out, const char *query)
 				snprintf(where, sizeof where, "@%s", c->name);
 		}
 		FILE *f = fopen(path, "r");
-		while (f && fgets(line, sizeof line, f)) {
-			line[strcspn(line, "\n")] = 0;
+		while (f && fgets(raw, sizeof raw, f)) {
+			raw[strcspn(raw, "\n")] = 0;
+			if (!histDecode(raw, line, sizeof line))
+				continue;
 			char *fld[8] = { 0 }, *s = line;
 			int nf = 0;
 			for (; nf < 8 && s; nf++) {
@@ -3075,15 +3899,19 @@ static void pubLock(Conv *c, int epoch)
 static int giveKey(Conv *room, const RoomKey *k, const char *uid)
 {
 	char data[2400], hx[65];
-	Peer *p = wq_peer(uid);
+	Peer *p = !strcmp(uid, myUid) ? &selfPeer : wq_peer(uid);
 	if (!p || !hasPrekey(p) || !mosq)
 		return 0;
-	tohex(hx, k->key, 32);
-	snprintf(data, sizeof data, "%d:%s:%s", k->epoch, hx, k->holders);
+	long d = today() > k->day ? today() : k->day;
+	unsigned char c[32];
+	chainAt(k, d, c);	/* from today on: someone invited now does not read what came before */
+	tohex(hx, c, 32);
+	memset(c, 0, sizeof c);
+	snprintf(data, sizeof data, "%d:%ld:%s:%s", k->epoch, d, hx, k->holders);
 	Conv dm;	/* not a chat: nothing appears in the list */
 	memset(&dm, 0, sizeof dm);
 	snprintf(dm.key, sizeof dm.key, "@%s", p->uid);
-	scopy(dm.name, sizeof dm.name, p->nick);
+	scopy(dm.name, sizeof dm.name, p == &selfPeer ? myNick : p->nick);
 	char mid[24];
 	int pmid;
 	return sendItem(&dm, "roomkey", room->name, data, (int)strlen(data), NULL, 0, 0, mid, &pmid) == MOSQ_ERR_SUCCESS;
@@ -3106,6 +3934,8 @@ static int giveKeyAll(Conv *room, const RoomKey *k, char *missed, size_t n)
 			snprintf(missed + strlen(missed), n - strlen(missed), "%s%s", *missed ? ", " : "", p ? p->nick : u);
 		}
 	}
+	if (selfPeer.ndev)	/* and our own other computers */
+		giveKey(room, k, myUid);
 	return sent;
 }
 
@@ -3124,7 +3954,7 @@ static int lockCommand(Conv *c, const char *cmd, char *arg)
 		}
 		unsigned char key[32];
 		RAND_bytes(key, 32);
-		RoomKey *k = rkStore(c->name, 1, key, myUid);
+		RoomKey *k = rkStore(c->name, 1, today(), key, myUid);
 		memset(key, 0, sizeof key);
 		(void)k;
 		pubLock(c, 1);
@@ -3143,7 +3973,7 @@ static int lockCommand(Conv *c, const char *cmd, char *arg)
 		char hold[2200];
 		scopy(hold, sizeof hold, k->holders);
 		holderAdd(hold, sizeof hold, p->uid);
-		k = rkStore(c->name, ep, k->key, hold);
+		k = rkStore(c->name, ep, k->day, k->key, hold);
 		int sent = giveKeyAll(c, k, missed, sizeof missed);
 		if (!giveKey(c, k, p->uid) && !strstr(missed, p->nick))
 			wq_sys(c, "Could not send the key to %s yet (none of their computers has been seen).", p->nick);
@@ -3177,7 +4007,7 @@ static int lockCommand(Conv *c, const char *cmd, char *arg)
 		unsigned char key[32];
 		RAND_bytes(key, 32);
 		int ne = (ep > c->lockEpoch ? ep : c->lockEpoch) + 1;
-		RoomKey *k = rkStore(c->name, ne, key, hold);
+		RoomKey *k = rkStore(c->name, ne, today(), key, hold);
 		memset(key, 0, sizeof key);
 		int sent = giveKeyAll(c, k, missed, sizeof missed);
 		pubLock(c, ne);
@@ -3209,7 +4039,8 @@ static const char *HELP =
 	"Commands: /join room  /leave  /rooms  /msg nick [text]  /topic text  /pin text  /unpin\n"
 	"  /reply [nick] text  /react emoji [nick]  /edit text  /delete  /remove nick (moderators)\n"
 	"  /send path  /search words  /nick name  /who  /away  /back  /ping nick  /trust nick\n"
-	"  /verify nick [yes]  /unverify nick  /lock  /invite nick  /rekey [nick...]  /holders  /devices";
+	"  /verify nick [yes]  /unverify nick  /lock  /invite nick  /rekey [nick...]  /holders  /devices\n"
+	"  /status [text]  /whois nick  /poll question | option | option...  /vote n [nick]  /thread [nick]";
 
 int wq_command(Conv *c, const char *input)
 {
@@ -3330,13 +4161,74 @@ int wq_command(Conv *c, const char *input)
 			wq_sys(c, "Safety code for you and %s: %s\nCompare it with %s in person or on a call. If it is the same on both sides: /verify %s yes",
 			       p->nick, code, p->nick, p->nick);
 		lists();
-	} else if (!strcmp(line, "/rooms")) {
-		char buf[1500] = "";
-		for (int i = 0; i < nconvs; i++)
-			if (convs[i]->isRoom)
-				snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "%s#%s%s%s", *buf ? ", " : "", convs[i]->name,
-					 convs[i]->joined ? "" : " (not joined)", convs[i]->lockEpoch ? " (locked)" : "");
-		wq_sys(c, "Rooms: %s", *buf ? buf : "none");
+	} else if (!strcmp(line, "/rooms")) {	/* the room directory */
+		WqRoomInfo ri[160];
+		int n = wq_directory(ri, 160);
+		char buf[4000] = "";
+		for (int i = 0; i < n; i++)
+			snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "\n  #%s  %d here%s%s%s%s%s", ri[i].room, ri[i].here,
+				 ri[i].joined ? ", joined" : "", ri[i].locked ? ", locked" : "", ri[i].private_ ? ", private" : "",
+				 *ri[i].topic ? "  -  " : "", ri[i].topic);
+		wq_sys(c, "Rooms:%s%s", n ? buf : " none seen yet", n ? "\n/join a name to go in." : "");
+	} else if (!strcmp(line, "/status")) {
+		wq_set_note(arg);
+		wq_sys(c, *arg ? "Your status: %s" : "Status text cleared.%s", *arg ? arg : "");
+	} else if (!strcmp(line, "/poll") && *arg) {
+		const char *opts[10];
+		char *parts[12], *sv = NULL;
+		int n = 0;
+		for (char *t = strtok_r(arg, "|", &sv); t && n < 12; t = strtok_r(NULL, "|", &sv)) {
+			while (*t == ' ')
+				t++;
+			char *e = t + strlen(t);
+			while (e > t && e[-1] == ' ')
+				*--e = 0;
+			if (*t)
+				parts[n++] = t;
+		}
+		for (int i = 1; i < n && i <= 10; i++)
+			opts[i - 1] = parts[i];
+		wq_send_poll(c, n ? parts[0] : "", opts, n - 1 > 10 ? 11 : n - 1);
+	} else if (!strcmp(line, "/vote") && *arg) {
+		char *sp = strchr(arg, ' ');
+		wq_vote(c, lastPoll(c, sp ? sp + 1 : NULL), atoi(arg));
+	} else if (!strcmp(line, "/thread")) {	/* the last message's conversation thread (or nick's) */
+		Msg *m = NULL;
+		for (int i = c ? c->n - 1 : -1; i >= 0 && !m; i--)
+			if (!c->m[i].sys && *c->m[i].mid && (!*arg || !strcasecmp(c->m[i].nick, arg)))
+				m = &c->m[i];
+		while (m && *m->ref && wq_msg(c, m->ref))	/* climb to the start */
+			m = wq_msg(c, m->ref);
+		if (!m) {
+			wq_sys(c, "No thread here.");
+			return 1;
+		}
+		char buf[4000];
+		snprintf(buf, sizeof buf, "Thread: %s: %s", m->nick, m->text);
+		int n = 0;
+		for (int i = 0; i < c->n; i++)
+			if (!c->m[i].sys && !c->m[i].deleted && wq_in_thread(c, &c->m[i], m->mid)) {
+				snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "\n  \xe2\x86\xaa %s: %s", c->m[i].nick, c->m[i].text);
+				n++;
+			}
+		snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "\n(%d %s; /reply %s text answers in it)", n, n == 1 ? "reply" : "replies", m->nick);
+		wq_sys(c, "%s", buf);
+	} else if (!strcmp(line, "/whois") && *arg) {
+		Peer *p = wq_peer_nick(arg);
+		if (!p) {
+			wq_sys(c, "Nobody called %s has been seen.", arg);
+			return 1;
+		}
+		int on = 0;
+		for (int i = 0; i < p->ndev; i++)
+			on += p->dev[i].status != ST_OFF;
+		const char *owner = wq_name_owner(p->nick);
+		wq_sys(c, "%s: %s%s%s%s, key %s%s%s%s%s%s%s", p->nick,
+		       p->status == ST_ON ? "online" : p->status == ST_AWAY ? "away" : "offline",
+		       on > 1 ? " on several computers" : "", *p->note ? " - " : "", p->note, p->uid,
+		       *p->account ? ", account " : "", p->account,
+		       p->verified ? ", verified" : "", p->clash ? (owner ? ", NAME REGISTERED TO SOMEONE ELSE" : ", unexpected key") : "",
+		       *p->rooms ? ", in " : "", p->rooms);
 	} else if (!strcmp(line, "/devices")) {
 		char buf[600] = "";
 		for (int i = 0; i < selfPeer.ndev; i++)

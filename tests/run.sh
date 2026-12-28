@@ -61,6 +61,7 @@ bg mosquitto -c $T/broker.conf -v > $T/broker.log 2>&1
 sleep 0.8
 
 export WMQTT_ADMIN_PASSWORD=adminpass
+export WMQTT_TEST_FAST_KDF=1	# identity copies and local passphrases: quick key derivation in tests
 check "sign-up setup creates roles"  "$BIN/wmqtt-signup --setup -p $P > $T/setup.log 2>&1"
 check "sign-up setup can run again"  "$BIN/wmqtt-signup --setup -p $P >> $T/setup.log 2>&1"
 WMQTT_INVITE=tea bg $BIN/wmqtt-signup -p $P > $T/signup.log 2>&1
@@ -68,7 +69,7 @@ sleep 0.5
 
 echo "== accounts"
 signup() { WMQTT_PASSWORD="$2" WMQTT_INVITE="${3:-tea}" $BIN/wmqtt-say -p $P --signup "$1"; }
-for u in alice bob carol dave eve archive bridge; do signup $u "pw-$u-123" > $T/signup-$u.out 2>&1; done
+for u in alice bob carol dave eve gina archive bridge; do signup $u "pw-$u-123" > $T/signup-$u.out 2>&1; done
 check "accounts are created through wmqtt-signup"   "grep -q 'account created' $T/signup-alice.out && grep -q 'account created' $T/signup-archive.out"
 check "a wrong invite code is refused"              "! signup mallory pw-mallory-1 wrongcode > $T/m.out 2>&1 && grep -q invite $T/m.out"
 check "a taken name is refused"                     "! signup alice another-pass-1 > $T/m2.out 2>&1 && grep -q taken $T/m2.out"
@@ -184,6 +185,7 @@ check "the second computer imports it"                    "$BIN/wmqtt-say --dir 
 unset WMQTT_ID_PHRASE
 LISTEN alice $T/alice1.out -r general
 WMQTT_PASSWORD=pw-alice-123 stdbuf -oL $BIN/wmqtt-say -p $P -u alice --dir $T/id-alice2 -n alice --listen --raw -r general > $T/alice2.out 2>&1 & PIDS+=($!)
+ALICE2=$!
 sleep 1.5
 SAY bob -t alice "to both of your computers" > /dev/null 2>&1
 check "a direct message reaches the first computer"       "waitfor $T/alice1.out '^msg\t@bob\tbob\tok\t\w+\t\tto both of your computers' 5"
@@ -239,6 +241,53 @@ check "the archive keeps files for people who join later"  "[ -n '$NEWPATH' ] &&
 truncate -s 105000000 $T/huge.bin
 check "a file over 100 MB is refused"                     "! SAY alice -r general --file $T/huge.bin > /dev/null 2>&1"
 rm -f $T/huge.bin
+
+echo "== account names"
+SAY gina --claim-name -r general --listen --for 1.5 > /dev/null 2>&1
+check "an account binds its name to its key"              "SAY dave -r general --cmd '/whois gina' 2>/dev/null | grep -q 'account gina'"
+mosquitto_pub -p $P -u eve -P pw-eve-123 -V mqttv5 -q 1 -r -t wmqtt/lobby/name/gina -m 0123456789abcdef > /dev/null 2>&1
+check "another account cannot take that name"             "timeout 3 mosquitto_sub -p $P -u eve -P pw-eve-123 -V mqttv5 -t wmqtt/lobby/name/gina -C 1 2>/dev/null | grep -q . && ! timeout 3 mosquitto_sub -p $P -u eve -P pw-eve-123 -V mqttv5 -t wmqtt/lobby/name/gina -C 1 2>/dev/null | grep -q 0123456789abcdef"
+WMQTT_PASSWORD=pw-eve-123 $BIN/wmqtt-say -p $P -u eve --dir $T/id-fakegina -n gina -r general --listen --for 5 > /dev/null 2>&1 & PIDS+=($!)
+sleep 1.5
+check "someone new sees an impostor of a registered name"  "WMQTT_PASSWORD=pw-bridge-123 $BIN/wmqtt-say -p $P -u bridge --dir $T/id-fresh -n fresh -r general --who 2>/dev/null | grep -qx 'gina (other key)'"
+
+echo "== status, directory, polls, threads"
+SAY carol -r general --cmd "/status at lunch" > /dev/null 2>&1
+check "a status text shows next to the name"              "SAY dave -r general --who 2>/dev/null | grep -q '^carol.* - at lunch$'"
+check "the room directory counts people in rooms"         "SAY dave -r general --cmd /rooms 2>/dev/null | grep -qP '#general  [2-9] here'"
+SAY alice -r general --cmd "/poll Lunch where? | pizza | tacos | noodles" > /dev/null 2>&1
+check "a poll arrives"                                    "waitfor $T/carol.out '^msg\t#general\talice\tok\t\w+\t\tLunch where\? \| pizza \| tacos \| noodles' 5"
+PMID=$(grep -aP '^msg\t#general\talice\tok\t\w+\t\tLunch where' $T/carol.out | head -1 | cut -f5)
+SAY bob -r general --cmd "/vote 2" > /dev/null 2>&1
+check "votes are counted"                                 "waitfor $T/carol.out '^change\t#general\talice\t$PMID\t.*votes:2=bob' 5"
+SAY bob -r general --cmd "/vote 3" > /dev/null 2>&1
+check "a new vote replaces the old one"                   "waitfor $T/carol.out '^change\t#general\talice\t$PMID\t.*votes:3=bob$' 5"
+check "/thread shows a message and its replies"           "SAY dave -r general --history --cmd '/thread carol' 2>/dev/null | grep -q 'dawn works for me'"
+
+echo "== protected storage"
+WMQTT_PASSWORD=pw-bridge-123 $BIN/wmqtt-say -p $P -u bridge --dir $T/id-safe -n safe -r general --listen --for 2 > /dev/null 2>&1 &
+sleep 0.8
+SAY alice -r general "remember the password is swordfish" > /dev/null 2>&1
+sleep 1.5
+SAFE=$T/id-safe/Library/WMQtt
+check "history is written as plain text by default"      "grep -qa swordfish $SAFE/lobby/room-general.log"
+WMQTT_NEW_LOCAL_PHRASE=lock-it-up-1 $BIN/wmqtt-say --dir $T/id-safe --protect > $T/prot.out 2>&1
+check "a local passphrase seals keys and history"         "head -c 8 $SAFE/identity.key | grep -q WMQTTEF1 && ! grep -qa swordfish $SAFE/lobby/room-general.log && grep -q '^~' $SAFE/lobby/room-general.log"
+check "without it nothing can be read"                    "! WMQTT_LOCAL_PHRASE=wrong-guess $BIN/wmqtt-say -p $P -u bridge --dir $T/id-safe -n safe -r general hello > /dev/null 2>&1"
+check "with it everything works"                          "WMQTT_LOCAL_PHRASE=lock-it-up-1 WMQTT_PASSWORD=pw-bridge-123 $BIN/wmqtt-say -p $P -u bridge --dir $T/id-safe -n safe -r general --cmd '/search swordfish' 2>/dev/null | grep -q swordfish"
+WMQTT_LOCAL_PHRASE=lock-it-up-1 $BIN/wmqtt-say --dir $T/id-safe --unprotect > /dev/null 2>&1
+check "and it can be taken off again"                     "grep -qa swordfish $SAFE/lobby/room-general.log && [ ! -f $SAFE/storage.key ]"
+
+echo "== locked rooms move their key forward"
+kill $ALICE2 2>/dev/null; sleep 0.5
+check "a new key also reaches your other computer"        "grep -qP '^vault\t2\t' $T/id-alice2/Library/WMQtt/lobby/roomkeys"
+WMQTT_PASSWORD=pw-alice-123 stdbuf -oL $BIN/wmqtt-say -p $P -u alice --dir $T/id-alice2 -n alice -r vault --listen --raw --for 6 > $T/alice2v.out 2>&1 & PIDS+=($!)
+sleep 1.5
+WMQTT_TEST_CLOCK_OFFSET=172800 SAY alice -r vault "two days ahead" > /dev/null 2>&1
+check "a later day's key comes from the earlier one"      "waitfor $T/alice2v.out '^msg\t#vault\talice\t\w+\t\w+\t\ttwo days ahead' 5"
+WMQTT_TEST_CLOCK_OFFSET=1728000 WMQTT_PASSWORD=pw-alice-123 $BIN/wmqtt-say -p $P -u alice --dir $T/id-alice2 -n alice -r vault --cmd /holders > /dev/null 2>&1
+DAY=$(( $(date +%s) / 86400 + 20 - 8 ))
+check "keys older than eight days are forgotten"          "grep -qP '^vault\t2\t$DAY\t' $T/id-alice2/Library/WMQtt/lobby/roomkeys"
 
 echo "== presence"
 check "--who shows who is online"                         "SAY eve --who -r general 2>/dev/null | grep -qx 'bob'"

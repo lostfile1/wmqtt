@@ -16,7 +16,7 @@
 #include <stddef.h>
 #include <time.h>
 
-#define WQ_VERSION "0.6"
+#define WQ_VERSION "0.7"
 #define WQ_APPNAME "WMQtt"
 #define SESSION_EXPIRY (7 * 24 * 3600)	/* broker keeps a session a week */
 #define MSG_EXPIRY (24 * 3600)		/* queued chat lines older than a day are dropped */
@@ -63,6 +63,9 @@ typedef struct {
 	int nreact;
 	char *file;		/* a file's saved path (for showing images) */
 	int partsGot, parts;	/* a file still arriving in chunks */
+	int poll;		/* a poll with this many options: text is "question | option | option..." */
+	struct Vote { char uid[20]; char nick[40]; int choice; } *votes;
+	int nvotes;
 } Msg;
 
 typedef struct {
@@ -99,6 +102,9 @@ typedef struct {
 	int ndev;
 	int clash;		/* nickname already belongs to a different key */
 	int verified;		/* safety code compared and confirmed */
+	char note[100];		/* status text: "at lunch" */
+	char rooms[400];	/* public rooms they are in, comma separated (if they share it) */
+	char account[64];	/* broker account bound to this key, where the broker enforces names */
 } Peer;
 
 /* told to the client; any may be NULL */
@@ -126,7 +132,11 @@ extern int wq_keep_history;	/* write and read local history files (default 1) */
 extern int wq_want_history;	/* ask archive services for missed room history (default 1) */
 extern int wq_quiet;		/* publish no presence and no Last Will: a one-shot sender (default 0) */
 extern char myDevice[12];	/* this computer's id, kept beside the identity */
-extern char wq_device_tag[8];	/* added to the device id, e.g. for wmqtt-say --as-me next to the GUI */
+extern char wq_device_tag[8];
+extern char myNote[100];		/* our status text */
+extern int wq_share_rooms;		/* tell others which public rooms we are in (default 1) */
+extern int wq_claim_name;		/* bind our broker account name to our key (default 1) */
+extern int wq_names_enforced;		/* this broker enforces account names (wmqtt-signup --setup) */	/* added to the device id, e.g. for wmqtt-say --as-me next to the GUI */
 extern struct mosquitto *mosq;
 extern Peer peers[256];
 extern int npeers;
@@ -145,7 +155,13 @@ void wq_sys(Conv *c, const char *fmt, ...) __attribute__((format(printf, 2, 3)))
 int totalUnread(void);
 
 /* setup: identity (NULL = ~/GNUstep/Library/WMQtt/identity.key), then a space */
-void wq_init(const char *keyfile);
+int wq_init(const char *keyfile);	/* 0: storage is locked (wq_storage_unlock first) or the identity is unreadable */
+
+/* local passphrase: protects identity, keys, name book and history on disk */
+int wq_storage_protected(void);
+int wq_storage_locked(void);
+int wq_storage_unlock(const char *passphrase);
+int wq_storage_set(const char *passphrase, char *err, size_t n);	/* NULL or "": remove protection */
 void wq_set_space(const char *space, const char *phrase);
 void wq_set_nick(const char *nick);
 
@@ -182,6 +198,29 @@ int wq_command(Conv *c, const char *line);
 /* several computers, one identity: a passphrase-protected copy of identity.key */
 int wq_export_identity(const char *path, const char *passphrase, char *err, size_t n);
 int wq_import_identity(const char *path, const char *passphrase, char *err, size_t n);
+
+/* status text, shown next to our name ("" clears it) */
+void wq_set_note(const char *text);
+
+/* polls: options are given separately; votes come in as changes */
+Msg *wq_send_poll(Conv *c, const char *question, const char **options, int n);
+int wq_vote(Conv *c, Msg *poll, int choice);
+
+/* threads: 1 if m answers root, directly or through other replies */
+int wq_in_thread(Conv *c, const Msg *m, const char *root);
+int wq_replies(Conv *c, const char *root);
+
+/* the room directory: every room seen, with how many people are in it now */
+typedef struct {
+	char room[40];
+	char topic[200];
+	int here;		/* online people who share that they are in it (and us) */
+	int joined, locked, private_;
+} WqRoomInfo;
+int wq_directory(WqRoomInfo *out, int max);
+
+/* the account a nickname is registered to (where names are enforced), or NULL */
+const char *wq_name_owner(const char *nick);
 
 /* safety code to compare with someone in person; NULL if their key is unknown */
 const char *wq_safety_code(Peer *p);

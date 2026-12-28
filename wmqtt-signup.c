@@ -83,6 +83,20 @@ static void jsonEscape(char *dst, size_t n, const char *src, size_t len)
 	dst[j] = 0;
 }
 
+/* each account may publish its own name binding, wmqtt/<space>/name/<user name>, and no
+ * other (Mosquitto 2.0's plugin has no %u substitution, so this is one small role per account) */
+static void nameRole(struct mosquitto *m, const char *user, int give)
+{
+	char json[800];
+	int n = snprintf(json, sizeof json, "{\"commands\":[{\"command\":\"createRole\",\"rolename\":\"wmqtt-name-%s\",\"acls\":["
+			 "{\"acltype\":\"publishClientSend\",\"topic\":\"wmqtt/+/name/%s\",\"allow\":true,\"priority\":6}]}", user, user);
+	if (give)	/* an account made before 0.7 */
+		n += snprintf(json + n, sizeof json - (size_t)n, ",{\"command\":\"addClientRole\",\"username\":\"%s\",\"rolename\":\"wmqtt-name-%s\",\"priority\":10}",
+			      user, user);
+	snprintf(json + n, sizeof json - (size_t)n, "]}");
+	control(m, json);
+}
+
 static int nameOk(const char *u)
 {
 	size_t n = strlen(u);
@@ -154,14 +168,18 @@ static void signup(struct mosquitto *m, const struct mosquitto_message *msg, con
 	p->at = now;
 	free(rt);
 	char pw[700], json[1200];
+	nameRole(m, user, 0);	/* its own name, before the account exists */
 	jsonEscape(pw, sizeof pw, msg->payload, (size_t)msg->payloadlen);
 	snprintf(json, sizeof json,
 		 "{\"commands\":[{\"command\":\"createClient\",\"username\":\"%s\",\"password\":\"%s\","
-		 "\"roles\":[{\"rolename\":\"" ROLE_CHAT "\"}],\"correlationData\":\"%s\"}]}", user, pw, p->id);
+		 "\"roles\":[{\"rolename\":\"" ROLE_CHAT "\"},{\"rolename\":\"wmqtt-name-%s\",\"priority\":10}],\"correlationData\":\"%s\"}]}",
+		 user, pw, user, p->id);
 	control(m, json);
 	memset(pw, 0, sizeof pw);
 	memset(json, 0, sizeof json);
 }
+
+static void setupRest(struct mosquitto *m, const char *listing);
 
 /* the plugin answers every command; ours carry a correlation id */
 static void controlReply(struct mosquitto *m, const char *json)
@@ -175,6 +193,8 @@ static void controlReply(struct mosquitto *m, const char *json)
 		 * the admin already holds as "Internal error" */
 		if (e && !strstr(why, "already") && !strstr(json, "addClientRole"))
 			fprintf(stderr, "setup: %s\n", why);
+		if (strstr(json, "\"listClients\""))
+			setupRest(m, json);
 		setupLeft--;
 		return;
 	}
@@ -222,7 +242,6 @@ static void on_disconnect(struct mosquitto *m, void *o, int rc, const mosquitto_
 static void on_connect(struct mosquitto *m, void *o, int rc, int flags, const mosquitto_property *props)
 {
 	(void)o; (void)flags; (void)props;
-	char json[900];
 	if (rc) {
 		fprintf(stderr, "connect refused: %s (is %s the Dynamic Security admin, and is WMQTT_ADMIN_PASSWORD set?)\n",
 			mosquitto_reason_string(rc), admin);
@@ -233,13 +252,39 @@ static void on_connect(struct mosquitto *m, void *o, int rc, int flags, const mo
 	mosquitto_subscribe_v5(m, NULL, CONTROL "/response", 1, 0, NULL);
 	if (!setupMode) {
 		mosquitto_subscribe_v5(m, NULL, REQ_TOPIC, 1, 0, NULL);
+		/* tells clients that this broker lets each account publish only its own name */
+		mosquitto_publish_v5(m, NULL, "wmqtt/_broker/names", 8, "enforced", 1, true, NULL);
 		printf("wmqtt-signup ready: %s registration, at most %d accounts a minute\n",
 		       invite ? "invite-only" : "open", ratePerMin);
 		fflush(stdout);
 		return;
 	}
-	/* one-time setup; "already exists" answers are fine, so it can be run again */
-	setupLeft = 7;
+	/* one-time setup; "already exists" answers are fine, so it can be run again.
+	 * First the existing accounts, so each can get its name role; the rest follows the answer. */
+	setupLeft = 1;
+	control(m, "{\"commands\":[{\"command\":\"listClients\"}]}");
+}
+
+static void setupRest(struct mosquitto *m, const char *listing)
+{
+	char json[900];
+	const char *cl = strstr(listing, "\"clients\":[");
+	for (const char *q = cl ? cl + 11 : NULL; q && *q && *q != ']'; ) {	/* ["alice","bob",...] */
+		const char *a = strchr(q, '"');
+		if (!a || a > strchr(q, ']'))
+			break;
+		const char *b = strchr(a + 1, '"');
+		if (!b)
+			break;
+		char user[40];
+		snprintf(user, sizeof user, "%.*s", (int)(b - a - 1), a + 1);
+		if (nameOk(user)) {
+			nameRole(m, user, 1);
+			setupLeft++;
+		}
+		q = b + 1;
+	}
+	setupLeft += 10;
 	control(m, "{\"commands\":[{\"command\":\"createRole\",\"rolename\":\"" ROLE_CHAT "\",\"acls\":["
 		"{\"acltype\":\"publishClientSend\",\"topic\":\"wmqtt/#\",\"allow\":true},"
 		"{\"acltype\":\"subscribePattern\",\"topic\":\"wmqtt/#\",\"allow\":true}]}]}");
@@ -250,12 +295,22 @@ static void on_connect(struct mosquitto *m, void *o, int rc, int flags, const mo
 	 * added separately so running --setup again also upgrades an older setup */
 	control(m, "{\"commands\":[{\"command\":\"addRoleACL\",\"rolename\":\"" ROLE_CHAT "\",\"acltype\":\"publishClientSend\","
 		"\"topic\":\"wmqtt/+/room/+/mod\",\"allow\":false,\"priority\":5}]}");
+	/* names: each account may publish only wmqtt/<space>/name/<its own user name>, and only
+	 * this service may say so on wmqtt/_broker/ (%u is the logged-in user name) */
+	control(m, "{\"commands\":[{\"command\":\"addRoleACL\",\"rolename\":\"" ROLE_CHAT "\",\"acltype\":\"publishClientSend\","
+		"\"topic\":\"wmqtt/+/name/#\",\"allow\":false,\"priority\":5},"
+		"{\"command\":\"addRoleACL\",\"rolename\":\"" ROLE_CHAT "\",\"acltype\":\"publishClientSend\","
+		"\"topic\":\"wmqtt/_broker/#\",\"allow\":false,\"priority\":5}]}");
+	control(m, "{\"commands\":[{\"command\":\"addRoleACL\",\"rolename\":\"" ROLE_CHAT "\",\"acltype\":\"publishClientSend\","
+		"\"topic\":\"wmqtt/+/name/%u\",\"allow\":true,\"priority\":6}]}");
 	control(m, "{\"commands\":[{\"command\":\"createRole\",\"rolename\":\"" ROLE_GUEST "\",\"acls\":["
 		"{\"acltype\":\"publishClientSend\",\"topic\":\"" REQ_TOPIC "\",\"allow\":true},"
 		"{\"acltype\":\"subscribePattern\",\"topic\":\"" REPLY_PREFIX "+\",\"allow\":true}]}]}");
 	control(m, "{\"commands\":[{\"command\":\"createRole\",\"rolename\":\"" ROLE_SERVICE "\",\"acls\":["
 		"{\"acltype\":\"subscribePattern\",\"topic\":\"" REQ_TOPIC "\",\"allow\":true},"
 		"{\"acltype\":\"publishClientSend\",\"topic\":\"" REPLY_PREFIX "#\",\"allow\":true}]}]}");
+	control(m, "{\"commands\":[{\"command\":\"addRoleACL\",\"rolename\":\"" ROLE_SERVICE "\",\"acltype\":\"publishClientSend\","
+		"\"topic\":\"wmqtt/_broker/#\",\"allow\":true,\"priority\":6}]}");
 	control(m, "{\"commands\":[{\"command\":\"createGroup\",\"groupname\":\"" GROUP_GUEST "\",\"roles\":[{\"rolename\":\"" ROLE_GUEST "\"}]},"
 		"{\"command\":\"setAnonymousGroup\",\"groupname\":\"" GROUP_GUEST "\"}]}");
 	snprintf(json, sizeof json, "{\"commands\":[{\"command\":\"addClientRole\",\"username\":\"%s\",\"rolename\":\"" ROLE_SERVICE "\"}]}", admin);
