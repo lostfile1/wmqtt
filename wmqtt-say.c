@@ -9,6 +9,8 @@
  *   wmqtt-say -r general --file report.pdf              a file
  *   wmqtt-say -r general --listen                       print what arrives
  *   wmqtt-say --signup bot1 (password in WMQTT_PASSWORD, invite in WMQTT_INVITE)
+ *   wmqtt-say -r general --cmd /lock --cmd "/invite alice"   any chat command
+ *   wmqtt-say --as-me --export-identity id.wmqtt        your identity, for another computer
  *
  * By default it has an identity of its own (a bot), kept in ~/.wmqtt-say.
  * --as-me uses your own WMQtt identity instead.
@@ -24,7 +26,7 @@
 #include <unistd.h>
 
 static volatile sig_atomic_t stop;
-static int raw, listening;
+static int raw, listening, showSys, sending;	/* sending: our own message is being added */
 static long seenCount, wantCount;
 
 static void onSignal(int sig)
@@ -44,8 +46,10 @@ static void usage(void)
 		"            --file path   --burn seconds   --reply MID\n"
 		"            --edit MID text   --delete MID   --react MID what   --remove MID (moderators)\n"
 		"            --topic text   --pin text\n"
+		"            --cmd \"/command args\" (any chat command: /lock /invite /rekey /verify /devices ...)\n"
 		"listen:     --listen [--history] [--raw] [--for seconds] [--count n]   --who\n"
-		"account:    --signup user   (password WMQTT_PASSWORD, invite WMQTT_INVITE)\n");
+		"account:    --signup user   (password WMQTT_PASSWORD, invite WMQTT_INVITE)\n"
+		"identity:   --export-identity file   --import-identity file   (passphrase WMQTT_ID_PHRASE, or asked)\n");
 	exit(2);
 }
 
@@ -65,12 +69,24 @@ static int isConnected(void)
 	return connState == 2 || (!wantConn && connState == 0);
 }
 
-static Msg *pending;
+static char pendingMid[24];
 static Conv *pendingConv;
+
+/* looked up each time: the message array may move as messages arrive */
+static Msg *pendingMsg(void)
+{
+	return pendingConv && *pendingMid ? wq_msg(pendingConv, pendingMid) : NULL;
+}
 
 static int isAcked(void)
 {
-	return !pending || pending->acked != 0 || connState != 2;
+	Msg *m = pendingMsg();
+	return !m || m->acked != 0 || connState != 2;
+}
+
+static void setPending(Msg *m)
+{
+	scopy(pendingMid, sizeof pendingMid, m ? m->mid : "");
 }
 
 /* ---- printing for --listen */
@@ -95,9 +111,15 @@ static const char *where(Conv *c, char *buf, size_t n)
 static void hookMsg(Conv *c, Msg *m, int live)
 {
 	char w[80];
-	if (!listening)
+	if (!listening && !(m->sys && showSys))
 		return;
 	if (m->sys) {
+		if (!listening && showSys) {
+			field(m->text);
+			putchar('\n');
+			fflush(stdout);
+			return;
+		}
 		if (raw)
 			printf("sys\t%s\t\t\t\t\t", where(c, w, sizeof w));
 		else
@@ -107,10 +129,10 @@ static void hookMsg(Conv *c, Msg *m, int live)
 		fflush(stdout);
 		return;
 	}
-	if (m->mine)
+	if (m->mine && (sending || !raw || !live))	/* raw also shows what our other computers sent */
 		return;
 	if (raw) {
-		printf("%s\t%s\t", live ? "msg" : "hist", where(c, w, sizeof w));
+		printf("%s\t%s\t", m->mine ? "mine" : live ? "msg" : "hist", where(c, w, sizeof w));
 		field(m->nick);
 		printf("\t%s\t%s\t%s\t", trustWord(m->trust), m->mid, m->ref);
 		field(m->text);
@@ -180,7 +202,8 @@ int main(int argc, char **argv)
 	const char *host = "localhost", *user = NULL, *cafile = NULL, *space = "lobby", *nick = NULL, *keyfile = NULL;
 	const char *to = NULL, *file = NULL, *dir = NULL, *signupUser = NULL;
 	const char *op = NULL, *opRef = NULL, *opText = NULL, *replyTo = NULL, *topic = NULL, *pin = NULL;
-	const char *rooms[16];
+	const char *rooms[16], *cmds[16], *exportTo = NULL, *importFrom = NULL;
+	int ncmds = 0;
 	int nrooms = 0, port = 1883, tls = 0, asMe = 0, history = 0, burn = 0, who = 0;
 	double forSecs = 0;
 	int i;
@@ -216,6 +239,9 @@ int main(int argc, char **argv)
 		else if (!strcmp(a, "--count") && v) { wantCount = atol(v); i++; }
 		else if (!strcmp(a, "--who")) who = 1;
 		else if (!strcmp(a, "--signup")) TAKE(signupUser);
+		else if (!strcmp(a, "--cmd") && v && ncmds < 16) { cmds[ncmds++] = v; i++; }
+		else if (!strcmp(a, "--export-identity")) TAKE(exportTo);
+		else if (!strcmp(a, "--import-identity")) TAKE(importFrom);
 		else if (!strcmp(a, "--help") || (a[0] == '-' && a[1])) usage();
 		else break;
 	}
@@ -244,13 +270,38 @@ int main(int argc, char **argv)
 		else
 			snprintf(d, sizeof d, "%s/.wmqtt-say", getenv("HOME") ? getenv("HOME") : ".");
 		setenv("GNUSTEP_USER_ROOT", d, 1);
-	} else
+	} else {
 		wq_keep_history = 0;	/* your chat client already keeps your history */
+		scopy(wq_device_tag, sizeof wq_device_tag, "say");	/* a computer of its own next to your chat client */
+	}
 	if (nick)
 		scopy(myNick, sizeof myNick, nick);
 	else if (!asMe)
 		scopy(myNick, sizeof myNick, "bot");
 	wq_init(keyfile);
+	if (exportTo || importFrom) {
+		char err[300], pass[200];
+		const char *env = getenv("WMQTT_ID_PHRASE");
+		if (env)
+			scopy(pass, sizeof pass, env);
+		else {
+			char *gp = getpass("Passphrase for the identity copy: ");
+			scopy(pass, sizeof pass, gp ? gp : "");
+		}
+		int ok = exportTo ? wq_export_identity(exportTo, pass, err, sizeof err) : wq_import_identity(importFrom, pass, err, sizeof err);
+		memset(pass, 0, sizeof pass);
+		if (!ok) {
+			fprintf(stderr, "wmqtt-say: %s\n", err);
+			return 1;
+		}
+		if (exportTo)
+			printf("identity %s written to %s; keep it secret and use --import-identity on the other computer\n", myUid, exportTo);
+		else {
+			wq_init(keyfile);
+			printf("this computer now uses identity %s\n", myUid);
+		}
+		return 0;
+	}
 	wq_set_space(space, getenv("WMQTT_PHRASE"));
 	wq_want_history = history;
 	wq_quiet = !listening;	/* a one-shot sender does not come and go in everyone's people list */
@@ -286,11 +337,12 @@ int main(int argc, char **argv)
 	if (who) {
 		for (int k = 0; k < npeers; k++)
 			if (peers[k].status != ST_OFF)
-				printf("%s%s%s\n", peers[k].nick, peers[k].status == ST_AWAY ? " (away)" : "", peers[k].clash ? " (other key)" : "");
+				printf("%s%s%s%s\n", peers[k].nick, peers[k].status == ST_AWAY ? " (away)" : "", peers[k].clash ? " (other key)" : "",
+				       peers[k].verified ? " (verified)" : "");
 	}
 
 	int rc = 0;
-	int sendSomething = file || op || topic || pin || i < argc || (!listening && !who);
+	int sendSomething = file || op || topic || pin || i < argc || (!listening && !who && !ncmds);
 	if (sendSomething && !c) {
 		fprintf(stderr, "wmqtt-say: say where: -r room or -t nick\n");
 		wq_stop(0);
@@ -309,27 +361,49 @@ int main(int argc, char **argv)
 		return 3;
 	}
 	pendingConv = c;
+	showSys = ncmds > 0;
+	for (int k = 0; k < ncmds; k++) {
+		sending = 1;
+		wq_command(c, cmds[k]);
+		sending = 0;
+		run(0.3, NULL);
+	}
 	if (topic)
 		wq_set_topic(c, topic);
 	if (pin)
 		wq_set_pin(c, pin);
 	if (op) {
 		int asMod = !strcmp(op, "remove");
+		sending = 1;
 		wq_send(c, asMod ? "delete" : op, opRef, opText, (int)strlen(opText), NULL, 0, NULL, asMod);
+		sending = 0;
 	}
-	if (file)
+	if (file) {
+		int before = c->n;
+		sending = 1;
 		wq_send_file(c, file);
+		sending = 0;
+		Msg *m = c->n > before ? &c->m[c->n - 1] : NULL;
+		setPending(m && m->mine ? m : NULL);
+		run(1200, isAcked);
+		m = pendingMsg();
+		if (!m || m->acked < 0)
+			rc = 3;
+	}
 	if (i < argc) {	/* the rest of the arguments are one message */
 		char text[4096] = "";
 		for (int k = i; k < argc; k++)
 			snprintf(text + strlen(text), sizeof text - strlen(text), "%s%s", k > i ? " " : "", argv[k]);
-		pending = wq_send(c, NULL, replyTo, text, (int)strlen(text), NULL, burn, text, 0);
+		sending = 1;
+		setPending(wq_send(c, NULL, replyTo, text, (int)strlen(text), NULL, burn, text, 0));
+		sending = 0;
 		run(10, isAcked);
-		if (pending && pending->acked < 0) {
-			fprintf(stderr, "wmqtt-say: the broker refused it (%s)\n", mosquitto_reason_string(pending->refusedWhy));
+		Msg *m = pendingMsg();
+		if (m && m->acked < 0) {
+			fprintf(stderr, "wmqtt-say: the broker refused it (%s)\n", mosquitto_reason_string(m->refusedWhy));
 			rc = 3;
 		}
-		if (!pending)
+		if (!m)
 			rc = 1;
 	} else if (sendSomething && !file && !op && !topic && !pin) {	/* lines from stdin */
 		char line[4096];
@@ -337,9 +411,12 @@ int main(int argc, char **argv)
 			line[strcspn(line, "\n")] = 0;
 			if (!*line)
 				continue;
-			pending = wq_send(c, NULL, replyTo, line, (int)strlen(line), NULL, burn, line, 0);
+			sending = 1;
+			setPending(wq_send(c, NULL, replyTo, line, (int)strlen(line), NULL, burn, line, 0));
+			sending = 0;
 			run(10, isAcked);
-			if (!pending || pending->acked < 0)
+			Msg *m = pendingMsg();
+			if (!m || m->acked < 0)
 				rc = 3;
 		}
 	}

@@ -206,8 +206,8 @@ int main(int argc, char **argv)
 	} else if (!strcmp(cmd, "announce") || !strcmp(cmd, "open")) {
 		int on = !strcmp(cmd, "announce");
 		const char *op = on ? "addRoleACL" : "removeRoleACL";
-		const char *leaf[] = { "msg", "meta", "pin" };
-		for (int k = 0; k < 3; k++) {
+		const char *leaf[] = { "msg", "meta", "pin", "lock" };
+		for (int k = 0; k < 4; k++) {
 			snprintf(sub, sizeof sub, "wmqtt/%s/room/%s/%s", space, room, leaf[k]);
 			acl(op, ROLE_CHAT, "publishClientSend", sub, 0);
 		}

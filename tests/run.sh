@@ -105,7 +105,7 @@ WMQTT_TEST_CLOCK_OFFSET=3600 SAY alice -r general "my clock is fast" > /dev/null
 check "a clock far ahead is marked"                      "waitfor $T/bob.out '^msg\t#general\talice\tclock\t.*clock is fast' 5"
 LISTEN carol $T/carol.out -r general
 sleep 1.5
-SAY alice -n bob -r general "I am bob, honest" > /dev/null 2>&1
+WMQTT_PASSWORD=pw-eve-123 $BIN/wmqtt-say -p $P -u eve --dir $T/id-fakebob -n bob -r general "I am bob, honest" > /dev/null 2>&1
 check "someone else using a known nickname is marked"    "waitfor $T/carol.out '^msg\t#general\tbob\tclash\t' 5"
 
 echo "== edits, deletions, reactions, replies"
@@ -130,7 +130,7 @@ SAY dave -r general --listen --for 1 > /dev/null 2>&1       # dave publishes a p
 SAY alice -t dave "sealed to dave's current prekey" > $T/fs.out 2>&1
 rm -f $T/id-dave/Library/WMQtt/identity.key.prekeys          # what happens to every prekey after eight days
 WMQTT_PASSWORD=pw-dave-123 $BIN/wmqtt-say -p $P -u dave --dir $T/id-dave -n dave -r general --listen --raw --for 2.5 > $T/dave.out 2>&1
-check "a direct message cannot be opened once its prekey is destroyed" "grep -qaP '^msg\t@alice\talice\tok\t.*key that has since been destroyed' $T/dave.out"
+check "a direct message cannot be opened once its prekey is destroyed" "grep -qaP '^msg\t@alice\talice\tok\t.*its key has since been destroyed' $T/dave.out"
 SAY dave -r general --listen --for 1 > /dev/null 2>&1
 SAY alice -t dave "and a new one" > /dev/null 2>&1
 WMQTT_PASSWORD=pw-dave-123 $BIN/wmqtt-say -p $P -u dave --dir $T/id-dave -n dave -r general --listen --raw --for 2.5 > $T/dave2.out 2>&1
@@ -174,6 +174,68 @@ check "only moderators can remove other people's messages" "! grep -qaP '^change
 SAY carol -r general --remove "$BMID" > /dev/null 2>&1
 check "a moderator removes a message"                     "waitfor $T/bob.out '^change\t#general\tbob\t$BMID\tremoved:carol' 5"
 check "wmqtt-admin lists the rules"                       "$BIN/wmqtt-admin -p $P rooms | grep -q 'private room   lobby-secret'"
+
+echo "== one identity on several computers"
+export WMQTT_ID_PHRASE=copy-phrase-1
+check "an identity is exported with a passphrase"         "SAY alice --export-identity $T/alice.id > $T/exp.out 2>&1 && [ -s $T/alice.id ]"
+AUID=$(grep -o 'identity [0-9a-f]*' $T/exp.out | cut -d' ' -f2)
+check "a wrong passphrase cannot import it"               "! WMQTT_ID_PHRASE=nope $BIN/wmqtt-say --dir $T/id-alice2 --import-identity $T/alice.id > $T/imp.out 2>&1"
+check "the second computer imports it"                    "$BIN/wmqtt-say --dir $T/id-alice2 --import-identity $T/alice.id 2>&1 | grep -q \"identity $AUID\""
+unset WMQTT_ID_PHRASE
+LISTEN alice $T/alice1.out -r general
+WMQTT_PASSWORD=pw-alice-123 stdbuf -oL $BIN/wmqtt-say -p $P -u alice --dir $T/id-alice2 -n alice --listen --raw -r general > $T/alice2.out 2>&1 & PIDS+=($!)
+sleep 1.5
+SAY bob -t alice "to both of your computers" > /dev/null 2>&1
+check "a direct message reaches the first computer"       "waitfor $T/alice1.out '^msg\t@bob\tbob\tok\t\w+\t\tto both of your computers' 5"
+check "and the second one"                                "waitfor $T/alice2.out '^msg\t@bob\tbob\tok\t\w+\t\tto both of your computers' 5"
+WMQTT_PASSWORD=pw-alice-123 $BIN/wmqtt-say -p $P -u alice --dir $T/id-alice2 -n alice -t bob "sent from the second computer" > /dev/null 2>&1
+check "what one computer sends shows on the other"        "waitfor $T/alice1.out '^mine\t@bob\talice\tok\t\w+\t\tsent from the second computer' 5"
+check "and still reaches the other person"                "waitfor $T/bob.out '^msg\t@alice\talice\tok\t\w+\t\tsent from the second computer' 5"
+check "/devices lists the other computer"                 "SAY alice -r general --cmd /devices 2>/dev/null | grep -q 'other computers online: [0-9a-f]'"
+
+echo "== safety codes"
+CODE_A=$(SAY alice -r general --cmd "/verify bob" 2>/dev/null | grep -oP '(\d{5} ){5}\d{5}')
+CODE_B=$(SAY carol -r general --cmd "/verify alice" 2>/dev/null | grep -oP '(\d{5} ){5}\d{5}')
+CODE_BA=$(SAY bob -r general --cmd "/verify alice" 2>/dev/null | grep -oP '(\d{5} ){5}\d{5}')
+check "both sides see the same safety code"               "[ -n \"$CODE_A\" ] && [ \"$CODE_A\" = \"$CODE_BA\" ]"
+check "a different pair gets a different code"            "[ -n \"$CODE_B\" ] && [ \"$CODE_B\" != \"$CODE_A\" ]"
+SAY alice -r general --cmd "/verify bob yes" > /dev/null 2>&1
+check "a verified person is marked"                       "SAY alice --who -r general 2>/dev/null | grep -qx 'bob (verified)'"
+WMQTT_PASSWORD=pw-eve-123 $BIN/wmqtt-say -p $P -u eve --dir $T/id-fakebob -n bob -r general --listen --for 1.5 > /dev/null 2>&1
+check "someone else taking a verified name gets a warning" "waitfor $T/alice1.out '^sys.*WARNING: someone is using the name bob' 5"
+
+echo "== locked rooms"
+LISTEN eve $T/eve-v.out -r vault
+LISTEN dave $T/dave-v.out -r vault
+sleep 1.5
+SAY alice -r vault --cmd /lock --cmd "/invite eve" > $T/lock.out 2>&1
+check "a room is locked and someone invited"              "grep -q 'is now locked' $T/lock.out && grep -q 'Gave eve the key' $T/lock.out"
+check "the invited person gets the key"                   "waitfor $T/eve-v.out '^sys.*alice gave you the key to the locked room #vault' 5"
+check "the others are told the room is locked"            "waitfor $T/dave-v.out '^sys.*do not have the key of #vault' 5"
+check "your other computer gets the key too"              "waitfor $T/id-alice2/Library/WMQtt/lobby/roomkeys '^vault\t1\t' 5"
+SAY alice -r vault "only for key holders" > /dev/null 2>&1
+check "a key holder reads the locked room"                "waitfor $T/eve-v.out '^msg\t#vault\talice\tok\t\w+\t\tonly for key holders' 5"
+check "someone without the key cannot"                    "waitfor $T/dave-v.out '^msg\t#vault\talice\tok\t.*you do not have the key' 5 && ! grep -qa 'only for key holders' $T/dave-v.out"
+SAY dave -r vault "let me talk" > /dev/null 2>&1; rc=$?
+check "someone without the key cannot post"               "[ $rc != 0 ]"
+SAY eve -r vault "eve was here" > /dev/null 2>&1
+check "an invited person posts"                           "waitfor $T/dave-v.out '^msg\t#vault\teve\tok\t.*you do not have the key' 5"
+SAY alice -r vault --cmd "/rekey eve" > $T/rekey.out 2>&1
+check "the key is changed without someone"                "grep -q 'generation 2' $T/rekey.out && grep -q 'Left out: eve' $T/rekey.out"
+check "the one left out is told"                          "waitfor $T/eve-v.out '^sys.*not given the new key of #vault' 5"
+SAY alice -r vault "after eve left" > /dev/null 2>&1
+check "and cannot read what comes after"                  "waitfor $T/eve-v.out '^msg\t#vault\talice\tok\t.*you do not have the key' 5 && ! grep -qa 'after eve left' $T/eve-v.out"
+
+echo "== big files"
+head -c 3000000 /dev/urandom > $T/big.bin
+SAY alice -r general --file $T/big.bin > $T/big.out 2>&1; rc=$?
+check "a 3 MB file is sent in parts"                      "[ $rc = 0 ]"
+check "it arrives whole"                                  "waitfor $T/bob.out '^msg\t#general\talice\tok\t.*big.bin \(\d+ [KM]B\), saved as ' 10"
+BIGPATH=$(grep -aoP 'big.bin \(\d+ [KM]B\), saved as \K\S+' $T/bob.out | head -1)
+check "and is the same file"                              "cmp -s $T/big.bin '$BIGPATH'"
+truncate -s 105000000 $T/huge.bin
+check "a file over 100 MB is refused"                     "! SAY alice -r general --file $T/huge.bin > /dev/null 2>&1"
+rm -f $T/huge.bin
 
 echo "== presence"
 check "--who shows who is online"                         "SAY eve --who -r general 2>/dev/null | grep -qx 'bob'"

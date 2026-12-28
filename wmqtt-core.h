@@ -16,7 +16,7 @@
 #include <stddef.h>
 #include <time.h>
 
-#define WQ_VERSION "0.5"
+#define WQ_VERSION "0.6"
 #define WQ_APPNAME "WMQtt"
 #define SESSION_EXPIRY (7 * 24 * 3600)	/* broker keeps a session a week */
 #define MSG_EXPIRY (24 * 3600)		/* queued chat lines older than a day are dropped */
@@ -25,9 +25,11 @@
 #define CLOCK_SLACK 600			/* clocks may be ten minutes apart */
 #define PREKEY_ROTATE (24 * 3600)	/* a new direct-message prekey every day */
 #define PREKEY_KEEP (8 * 24 * 3600)	/* old prekeys are destroyed after eight days */
-#define FILE_MAX (2 * 1024 * 1024)
+#define FILE_MAX (100 * 1024 * 1024)	/* biggest file, sent in chunks */
+#define CHUNK (256 * 1024)		/* one MQTT message per chunk */
 #define CT_SPACE "application/vnd.wmqtt.aesgcm"	/* sealed with the space passphrase key */
-#define CT_DM "application/vnd.wmqtt.fs1"	/* sealed with an ephemeral key and the recipient's prekey */
+#define CT_ROOM "application/vnd.wmqtt.roomkey"	/* sealed with a locked room's own key */
+#define CT_DM "application/vnd.wmqtt.fs2"	/* sealed for each of the recipient's computers */
 
 enum { ST_OFF, ST_ON, ST_AWAY };
 /* why a message is marked: 0 verified, 1 not signed or bad signature,
@@ -59,6 +61,8 @@ typedef struct {
 	char deletedBy[40];
 	Reaction react[12];
 	int nreact;
+	char *file;		/* a file's saved path (for showing images) */
+	int partsGot, parts;	/* a file still arriving in chunks */
 } Msg;
 
 typedef struct {
@@ -66,6 +70,8 @@ typedef struct {
 	char name[64];
 	int isRoom, joined;
 	int denied;		/* the broker refused our subscription: a private room */
+	int lockEpoch;		/* announced key generation of a locked room (0: not locked) */
+	int keyEpoch;		/* newest generation of its key we hold (0: none) */
 	char topic[256];
 	char pin[400];
 	Msg *m;
@@ -76,14 +82,23 @@ typedef struct {
 	void *ui;		/* free for the client, e.g. a window of its own */
 } Conv;
 
+/* one computer of a person: each has its own presence and prekey */
+typedef struct {
+	char dev[12];
+	char pre[65], preid[20];	/* its current direct-message prekey */
+	long conn, seq;		/* presence order: connection time, then sequence */
+	int status;
+} Device;
+
 typedef struct {
 	char uid[20];
 	char nick[40];
-	int status;
+	int status;		/* the best status over their computers */
 	char pk[65], xk[65];	/* signing and key-agreement public keys, hex */
-	char pre[65], preid[20];	/* current direct-message prekey */
-	long conn, seq;		/* presence order: connection time, then sequence */
+	Device dev[8];
+	int ndev;
 	int clash;		/* nickname already belongs to a different key */
+	int verified;		/* safety code compared and confirmed */
 } Peer;
 
 /* told to the client; any may be NULL */
@@ -108,6 +123,8 @@ extern char statusExtra[96];
 extern int wq_keep_history;	/* write and read local history files (default 1) */
 extern int wq_want_history;	/* ask archive services for missed room history (default 1) */
 extern int wq_quiet;		/* publish no presence and no Last Will: a one-shot sender (default 0) */
+extern char myDevice[12];	/* this computer's id, kept beside the identity */
+extern char wq_device_tag[8];	/* added to the device id, e.g. for wmqtt-say --as-me next to the GUI */
 extern struct mosquitto *mosq;
 extern Peer peers[256];
 extern int npeers;
@@ -159,6 +176,13 @@ Msg *wq_msg(Conv *c, const char *mid);
 
 /* commands typed in an input line ("/join x" and so on); returns 0 if it was not a command */
 int wq_command(Conv *c, const char *line);
+
+/* several computers, one identity: a passphrase-protected copy of identity.key */
+int wq_export_identity(const char *path, const char *passphrase, char *err, size_t n);
+int wq_import_identity(const char *path, const char *passphrase, char *err, size_t n);
+
+/* safety code to compare with someone in person; NULL if their key is unknown */
+const char *wq_safety_code(Peer *p);
 
 /* asks a broker's wmqtt-signup service for an account; text answer in out */
 int wq_signup(const char *host, int port, int tls, const char *cafile, const char *user, const char *pass,
