@@ -17,7 +17,7 @@ wmqtt-core.o: wmqtt-core.c wmqtt-core.h
 
 # the Window Maker client
 wmqtt: wmqtt.c wmqtt-core.o wmqtt-core.h
-	$(CC) $(CFLAGS) $(GUI_CFLAGS) -o $@ wmqtt.c wmqtt-core.o $(GUI_LIBS) $(CORE_LIBS)
+	$(CC) $(CFLAGS) $(GUI_CFLAGS) -DSOUNDDIR='"$(PREFIX)/share/wmqtt/sounds"' -o $@ wmqtt.c wmqtt-core.o $(GUI_LIBS) $(CORE_LIBS)
 
 # the terminal client and the command line tool need no X11:
 #   make wmqtt-term wmqtt-say
@@ -45,6 +45,7 @@ install: all
 	for p in $(PROGRAMS); do install -Dm755 $$p $(DESTDIR)$(PREFIX)/bin/$$p; done
 	install -Dm644 wmqtt.desktop $(DESTDIR)$(PREFIX)/share/applications/wmqtt.desktop
 	install -Dm644 wmqtt.xpm $(DESTDIR)$(PREFIX)/share/pixmaps/wmqtt.xpm
+	for s in sounds/*.wav; do install -Dm644 $$s $(DESTDIR)$(PREFIX)/share/wmqtt/$$s; done
 
 clean:
 	rm -f $(PROGRAMS) *.o

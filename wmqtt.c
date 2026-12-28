@@ -77,6 +77,7 @@ static void renderChat(void);
 static void updateHeader(void);
 static void updateStatus(void);
 static void drawIcon(void);
+static void playSound(const char *name, int every);
 static void wireLayout(void *self, WMNotification *n);
 static void redraw(Conv *c);
 static int seen(Conv *c);
@@ -86,6 +87,8 @@ static void detClose(WMWidget *w, void *data);
 /* preferences (Preferences panel, stored with the other defaults) */
 static int prefStartHidden, prefLiveIcon = 1, prefTicker = 1, prefQuiet, prefSpeak;
 static char prefSpeakCmd[200] = "zack --voice robot";
+static int prefSounds = 1, prefSoundAll, prefNotify, prefImages = 1, prefShowLeft = 1;
+static char prefSoundCmd[200];	/* empty: the first of paplay, pw-play, aplay found */
 static pid_t speaker;
 static char lastLine[160];	/* newest incoming line, scrolled through the app icon */
 static int tickOff, hideSoon;
@@ -218,7 +221,8 @@ static void setPin(Conv *c, const char *text)
 
 static void sendChat(Conv *c, const char *text)
 {
-	wq_say(c, text, keepSecs[WMGetPopUpButtonSelectedItem(keepPop)]);
+	if (wq_say(c, text, keepSecs[WMGetPopUpButtonSelectedItem(keepPop)]))
+		playSound("sent", 1);
 }
 
 static void sendFile(Conv *c, const char *path)
@@ -281,13 +285,144 @@ static void speak(const char *text)
 	speaker = pid;
 }
 
+/* ---- running a helper program quietly: never through a shell, output thrown away */
+
+static pid_t runQuiet(char **argv)
+{
+	pid_t pid = fork();
+	if (pid == 0) {
+		int devnull = open("/dev/null", O_RDWR);
+		if (devnull >= 0) {
+			dup2(devnull, 0);
+			dup2(devnull, 1);
+			dup2(devnull, 2);
+		}
+		execvp(argv[0], argv);
+		_exit(127);
+	}
+	return pid;
+}
+
+static int inPath(const char *prog)
+{
+	char path[2048], *save = NULL, f[600];
+	scopy(path, sizeof path, getenv("PATH") ? getenv("PATH") : "/usr/bin:/bin");
+	for (char *d = strtok_r(path, ":", &save); d; d = strtok_r(NULL, ":", &save)) {
+		snprintf(f, sizeof f, "%s/%s", d, prog);
+		if (!access(f, X_OK))
+			return 1;
+	}
+	return 0;
+}
+
+/* ---- sound effects: sounds/<name>.wav, played with paplay, pw-play or aplay.
+ * A user's own ~/GNUstep/Library/WMQtt/sounds/<name>.wav replaces a built-in one. */
+
+#ifndef SOUNDDIR
+#define SOUNDDIR "/usr/local/share/wmqtt/sounds"
+#endif
+
+static char soundPlayer[200];
+
+static void findPlayer(void)
+{
+	static const char *players[] = { "paplay", "pw-play", "aplay -q" };
+	soundPlayer[0] = 0;
+	for (size_t i = 0; i < sizeof players / sizeof players[0]; i++) {
+		char prog[40];
+		snprintf(prog, sizeof prog, "%s", players[i]);
+		prog[strcspn(prog, " ")] = 0;
+		if (inPath(prog)) {
+			scopy(soundPlayer, sizeof soundPlayer, players[i]);
+			return;
+		}
+	}
+}
+
+static int soundFile(const char *name, char *out, size_t n)
+{
+	char dirs[4][600];
+	int nd = 0;
+	if (getenv("WMQTT_SOUNDS"))
+		scopy(dirs[nd++], sizeof dirs[0], getenv("WMQTT_SOUNDS"));
+	appDir(dirs[nd], sizeof dirs[0]);
+	strncat(dirs[nd++], "/sounds", sizeof dirs[0] - strlen(dirs[0]) - 1);
+	char exe[512];
+	ssize_t len = readlink("/proc/self/exe", exe, sizeof exe - 1);
+	if (len > 0) {	/* run from the source folder */
+		exe[len] = 0;
+		char *sl = strrchr(exe, '/');
+		if (sl)
+			*sl = 0;
+		snprintf(dirs[nd++], sizeof dirs[0], "%s/sounds", exe);
+	}
+	scopy(dirs[nd++], sizeof dirs[0], SOUNDDIR);
+	for (int i = 0; i < nd; i++) {
+		snprintf(out, n, "%s/%s.wav", dirs[i], name);
+		if (!access(out, R_OK))
+			return 1;
+	}
+	return 0;
+}
+
+/* plays one effect; "every" sounds only when the user wants sounds for everything */
+static void playSound(const char *name, int every)
+{
+	static struct timeval last;
+	struct timeval now;
+	char file[700], cmd[200], *argv[24], *save = NULL;
+	int n = 0;
+	if (!prefSounds || (every && !prefSoundAll))
+		return;
+	gettimeofday(&now, NULL);
+	if ((now.tv_sec - last.tv_sec) * 1000 + (now.tv_usec - last.tv_usec) / 1000 < 150)
+		return;		/* a burst of messages makes one sound, not a racket */
+	last = now;
+	if (!soundFile(name, file, sizeof file))
+		return;
+	scopy(cmd, sizeof cmd, *prefSoundCmd ? prefSoundCmd : soundPlayer);
+	for (char *w = strtok_r(cmd, " ", &save); w && n < 22; w = strtok_r(NULL, " ", &save))
+		argv[n++] = w;
+	if (!n)
+		return;
+	argv[n++] = file;
+	argv[n] = NULL;
+	runQuiet(argv);
+}
+
+/* ---- desktop notifications through notify-send (libnotify), when switched on */
+
+static void notify(const char *title, const char *body)
+{
+	if (!prefNotify || !inPath("notify-send"))
+		return;
+	char t[120], b[400], icon[600];
+	scopy(t, sizeof t, title);
+	scopy(b, sizeof b, body);
+	char *argv[] = { "notify-send", "-a", "WMQtt", "-i", icon, "--", t, b, NULL };
+	snprintf(icon, sizeof icon, "%s", "/usr/share/pixmaps/wmqtt.xpm");
+	if (access(icon, R_OK))
+		snprintf(icon, sizeof icon, "%s", "/usr/local/share/pixmaps/wmqtt.xpm");
+	if (access(icon, R_OK))
+		scopy(icon, sizeof icon, "dialog-information");
+	runQuiet(argv);
+}
+
 /* ---- hooks: the core tells us what changed */
 
 static void hookMsg(Conv *c, Msg *m, int live)
 {
 	if (live && !m->mine && !m->sys) {
+		int named = strcasestr(m->text, myNick) != NULL, isFile = m->file || m->parts;
 		snprintf(lastLine, sizeof lastLine, "%s: %s", m->nick, m->text);
 		tickOff = 0;
+		if (!isFile)	/* a file makes its own sound once it has all arrived */
+			playSound(named ? "mention" : !c->isRoom ? "direct" : "message", c->isRoom && !named);
+		if (!seen(c) && !isFile && (!c->isRoom || named || !prefQuiet)) {
+			char title[120];
+			snprintf(title, sizeof title, "%s%s%s", m->nick, c->isRoom ? " in #" : "", c->isRoom ? c->name : "");
+			notify(title, m->text);
+		}
 		if (!seen(c)) {
 			c->unread++;
 			/* urgency hint: always, or only for direct messages and lines naming us */
@@ -333,12 +468,76 @@ static void hookJoined(Peer *p)
 {
 	char say[80];
 	snprintf(say, sizeof say, "%s is online", p->nick);
+	playSound("online", 1);
 	speak(say);
+}
+
+static void hookLeft(Peer *p)
+{
+	(void)p;
+	playSound("offline", 1);
+}
+
+static void hookEvent(Conv *c, const char *what)
+{
+	if (!strcmp(what, "file")) {
+		playSound("file", 0);
+		Msg *m = c && c->n ? &c->m[c->n - 1] : NULL;
+		if (c && !seen(c) && m)
+			notify("File received", m->text);
+	} else if (!strcmp(what, "warning")) {
+		playSound("warning", 0);
+		notify("WMQtt warning", "Someone is using a known name with a different key.");
+	} else if (!strcmp(what, "key"))
+		playSound("direct", 0);
 }
 
 /* ----------------------------------------------------------------------- UI */
 
 static WMText *putTarget;
+
+/* ---- pictures people send, shown in the conversation (scaled to fit, cached) */
+
+static struct { char path[700]; WMPixmap *px; } imgs[200];
+static int nimgs;
+
+static int isImage(const char *path)
+{
+	static const char *ext[] = { ".png", ".jpg", ".jpeg", ".gif", ".xpm", ".tif", ".tiff", ".ppm", ".pgm", ".webp" };
+	const char *dot = strrchr(path, '.');
+	for (size_t i = 0; dot && i < sizeof ext / sizeof ext[0]; i++)
+		if (!strcasecmp(dot, ext[i]))
+			return 1;
+	return 0;
+}
+
+static WMPixmap *imageFor(const char *path)
+{
+	for (int i = 0; i < nimgs; i++)
+		if (!strcmp(imgs[i].path, path))
+			return imgs[i].px;
+	if (nimgs == 200)
+		return NULL;
+	struct stat st;
+	WMPixmap *px = NULL;
+	if (!stat(path, &st) && S_ISREG(st.st_mode) && st.st_size < 30 * 1024 * 1024) {
+		RImage *im = RLoadImage(WMScreenRContext(scr), path, 0);
+		if (im && (im->width > 360 || im->height > 260)) {
+			double k = 360.0 / im->width < 260.0 / im->height ? 360.0 / im->width : 260.0 / im->height;
+			RImage *sm = RSmoothScaleImage(im, (unsigned)(im->width * k) ? (unsigned)(im->width * k) : 1,
+						       (unsigned)(im->height * k) ? (unsigned)(im->height * k) : 1);
+			RReleaseImage(im);
+			im = sm;
+		}
+		if (im) {
+			px = WMCreatePixmapFromRImage(scr, im, 128);
+			RReleaseImage(im);
+		}
+	}
+	scopy(imgs[nimgs].path, sizeof imgs[0].path, path);
+	imgs[nimgs++].px = px;
+	return px;
+}
 
 static void put(WMFont *f, WMColor *c, const char *s)
 {
@@ -358,8 +557,11 @@ static void renderConv(Conv *cv, WMText *t)
 		put(fNorm, cGray, "You have not joined this room. Double-click it in the list to join.");
 	else if (cv && cv->denied)
 		put(fNorm, cBurn, "This room is private and you are not a member.");
+	else if (cv && cv->isRoom && cv->lockEpoch > cv->keyEpoch)
+		put(fNorm, cBurn, cv->keyEpoch ? "The key of this locked room was changed and you were not given the new one."
+		    : "This room is locked. Someone who has its key can invite you.");
 	time_t now = time(NULL);
-	int lines = cv && ((cv->isRoom && !cv->joined) || cv->denied);
+	int lines = cv && ((cv->isRoom && !cv->joined) || cv->denied || (cv->isRoom && cv->lockEpoch > cv->keyEpoch));
 	for (int i = cv ? (cv->n > 400 ? cv->n - 400 : 0) : 0; cv && i < cv->n; i++) {
 		Msg *m = &cv->m[i];
 		if (m->burnAt && m->burnAt <= now)
@@ -393,8 +595,24 @@ static void renderConv(Conv *cv, WMText *t)
 				put(fSmall, cBurn, buf);
 			} else if (m->deleted)
 				put(fSmall, cGray, "[message deleted]");
-			else
+			else if (m->file && strstr(m->text, ", saved as /")) {	/* the folder is long: show it small */
+				char *cut = strstr(m->text, ", saved as /"), *slash = strrchr(m->file, '/');
+				char head[400];
+				snprintf(head, sizeof head, "%.*s", (int)(cut - m->text), m->text);
+				put(fNorm, cBlack, head);
+				snprintf(buf, sizeof buf, "   in %.*s", slash ? (int)(slash - m->file) : 0, m->file);
+				put(fSmall, cGray, buf);
+			} else
 				put(fNorm, cBlack, m->text);
+			if (m->parts) {	/* a big file on its way */
+				snprintf(buf, sizeof buf, "   %s %d%%", m->mine ? "sending" : "receiving", m->partsGot * 100 / m->parts);
+				put(fSmall, cGray, buf);
+			}
+			WMPixmap *px = prefImages && m->file && !m->deleted && !m->parts && isImage(m->file) ? imageFor(m->file) : NULL;
+			if (px) {
+				void *tb = WMCreateTextBlockWithPixmap(t, WMRetainPixmap(px), m->file, cBlack, 1, 0);
+				WMAppendTextBlock(t, tb);
+			}
 			if (m->edited && !m->deleted)
 				put(fSmall, cGray, "  (edited)");
 			if (m->nreact) {	/* reactions, grouped: [+1 alice, bob  ok carol] */
@@ -527,16 +745,17 @@ static void refreshLists(void)
 		for (int i = 0; i < nconvs; i++) {
 			Conv *c = convs[i];
 			int kind = !c->isRoom ? 2 : c->joined ? 0 : 1;
-			if (kind != pass || row >= 160)
+			if (kind != pass || row >= 160 || (kind == 1 && !prefShowLeft && c != cur))
 				continue;
 			if (kind == 1)
 				snprintf(buf, sizeof buf, "#%s  (not joined)", c->name);
 			else if (c->denied)
 				snprintf(buf, sizeof buf, "#%s  (private)", c->name);
-			else if (c->unread)
-				snprintf(buf, sizeof buf, "%s%s  (%d)", c->isRoom ? "#" : "@", c->name, c->unread);
 			else
-				snprintf(buf, sizeof buf, "%s%s", c->isRoom ? "#" : "@", c->name);
+				snprintf(buf, sizeof buf, "%s%s%s", c->isRoom ? "#" : "@", c->name,
+					 c->lockEpoch ? c->lockEpoch > c->keyEpoch ? "  (locked, no key)" : "  (locked)" : "");
+			if (c->unread && kind != 1 && !c->denied)
+				snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "  (%d)", c->unread);
 			WMAddListItem(convList, buf);
 			if (c == cur)
 				sel = row;
@@ -551,7 +770,7 @@ static void refreshLists(void)
 			if (peers[i].status != st)
 				continue;
 			snprintf(buf, sizeof buf, "%s %s%s", st == ST_ON ? "\xe2\x97\x8f" : st == ST_AWAY ? "\xe2\x97\x90" : "\xe2\x97\x8b", peers[i].nick,
-				 peers[i].clash ? "  [other key]" : "");
+				 peers[i].clash ? "  [other key]" : peers[i].verified ? "  \xe2\x9c\x93" : "");
 			WMAddListItem(peopleList, buf);
 			peerRows[row++] = i;
 		}
@@ -696,6 +915,16 @@ static void loadDefaults(void)
 		prefLiveIcon = WMGetUDBoolForKey(ud, "LiveIcon");
 	if (WMGetUDObjectForKey(ud, "IconTicker"))
 		prefTicker = WMGetUDBoolForKey(ud, "IconTicker");
+	if (WMGetUDObjectForKey(ud, "Sounds"))
+		prefSounds = WMGetUDBoolForKey(ud, "Sounds");
+	prefSoundAll = WMGetUDBoolForKey(ud, "SoundsForEverything");
+	if ((s = WMGetUDStringForKey(ud, "SoundCommand")))
+		scopy(prefSoundCmd, sizeof prefSoundCmd, s);
+	prefNotify = WMGetUDBoolForKey(ud, "Notifications");
+	if (WMGetUDObjectForKey(ud, "ShowImages"))
+		prefImages = WMGetUDBoolForKey(ud, "ShowImages");
+	if (WMGetUDObjectForKey(ud, "ListLeftRooms"))
+		prefShowLeft = WMGetUDBoolForKey(ud, "ListLeftRooms");
 	if (!*myNick)
 		level(myNick, sizeof myNick, getenv("USER") ? getenv("USER") : "guest", 0);
 	WMPropList *rooms = WMGetUDObjectForKey(ud, "Rooms");
@@ -727,6 +956,12 @@ static void saveDefaults(void)
 	WMSetUDStringForKey(ud, prefSpeakCmd, "SpeakCommand");
 	WMSetUDBoolForKey(ud, prefLiveIcon, "LiveIcon");
 	WMSetUDBoolForKey(ud, prefTicker, "IconTicker");
+	WMSetUDBoolForKey(ud, prefSounds, "Sounds");
+	WMSetUDBoolForKey(ud, prefSoundAll, "SoundsForEverything");
+	WMSetUDStringForKey(ud, prefSoundCmd, "SoundCommand");
+	WMSetUDBoolForKey(ud, prefNotify, "Notifications");
+	WMSetUDBoolForKey(ud, prefImages, "ShowImages");
+	WMSetUDBoolForKey(ud, prefShowLeft, "ListLeftRooms");
 	if (*cfgCA)
 		WMSetUDStringForKey(ud, cfgCA, "CAFile");
 	else
@@ -1150,7 +1385,8 @@ static void acceptDrops(WMView *v)
 /* -------------------------------------------------------------- preferences */
 
 static WMWindow *prefWin;
-static WMButton *pHidden, *pLive, *pTicker, *pQuiet, *pSpeak;
+static WMButton *pHidden, *pLive, *pTicker, *pQuiet, *pSpeak, *pSounds, *pSoundAll, *pNotify, *pImages, *pShowLeft;
+static WMTextField *pSoundCmd;
 static WMTextField *pCA, *pSpeakCmd;
 
 static void prefCancel(WMWidget *w, void *d)
@@ -1167,11 +1403,20 @@ static void prefSave(WMWidget *w, void *d)
 	prefTicker = WMGetButtonSelected(pTicker);
 	prefQuiet = WMGetButtonSelected(pQuiet);
 	prefSpeak = WMGetButtonSelected(pSpeak);
+	prefSounds = WMGetButtonSelected(pSounds);
+	prefSoundAll = WMGetButtonSelected(pSoundAll);
+	prefNotify = WMGetButtonSelected(pNotify);
+	prefImages = WMGetButtonSelected(pImages);
+	prefShowLeft = WMGetButtonSelected(pShowLeft);
+	scopy(prefSoundCmd, sizeof prefSoundCmd, WMGetTextFieldText(pSoundCmd));
 	scopy(prefSpeakCmd, sizeof prefSpeakCmd, WMGetTextFieldText(pSpeakCmd));
 	scopy(cfgCA, sizeof cfgCA, WMGetTextFieldText(pCA));
 	saveDefaults();
 	WMUnmapWidget(prefWin);
 	drawIcon();
+	refreshLists();
+	renderChat();
+	playSound("message", 0);	/* a sample, so the setting can be heard */
 }
 
 static WMButton *prefSwitch(const char *text, int y, int on)
@@ -1189,7 +1434,7 @@ static void showPrefs(void)
 	if (!prefWin) {
 		prefWin = WMCreatePanelWithStyleForWindow(win, "preferences", WMTitledWindowMask | WMClosableWindowMask);
 		WMSetWindowTitle(prefWin, "WMQtt preferences");
-		WMResizeWidget(prefWin, 420, 330);
+		WMResizeWidget(prefWin, 420, 500);
 		WMSetWindowCloseAction(prefWin, prefCancel, NULL);
 		pHidden = prefSwitch("Start hidden: only the app icon, until you double-click it", 14, prefStartHidden);
 		pLive = prefSwitch("Live app icon with status and counts (from the next start)", 40, prefLiveIcon);
@@ -1205,27 +1450,41 @@ static void showPrefs(void)
 		WMSetLabelText(sl, "Zack (github.com/lostfile1/zack) or any program that takes the text last");
 		WMMoveWidget(sl, 40, 166);
 		WMResizeWidget(sl, 364, 14);
+		pSounds = prefSwitch("Play sounds for direct messages, my name and files", 190, prefSounds);
+		pSoundAll = prefSwitch("Also for every room message and people coming and going", 214, prefSoundAll);
+		WMLabel *pl = WMCreateLabel(prefWin);
+		WMSetLabelFont(pl, fSmall);
+		WMSetLabelTextColor(pl, cGray);
+		WMSetLabelText(pl, "Player (empty: paplay, pw-play or aplay, whichever is installed):");
+		WMMoveWidget(pl, 40, 238);
+		WMResizeWidget(pl, 364, 14);
+		pSoundCmd = WMCreateTextField(prefWin);
+		WMMoveWidget(pSoundCmd, 40, 254);
+		WMResizeWidget(pSoundCmd, 364, 22);
+		pNotify = prefSwitch("Desktop notifications (notify-send) for unseen messages", 284, prefNotify);
+		pImages = prefSwitch("Show pictures people send inside the conversation", 308, prefImages);
+		pShowLeft = prefSwitch("List rooms I have left, marked (not joined)", 332, prefShowLeft);
 		WMLabel *l = WMCreateLabel(prefWin);
 		WMSetLabelText(l, "CA file for a broker with a private TLS certificate:");
-		WMMoveWidget(l, 16, 196);
+		WMMoveWidget(l, 16, 366);
 		WMResizeWidget(l, 388, 18);
 		pCA = WMCreateTextField(prefWin);
-		WMMoveWidget(pCA, 16, 218);
+		WMMoveWidget(pCA, 16, 388);
 		WMResizeWidget(pCA, 388, 22);
 		WMLabel *note = WMCreateLabel(prefWin);
 		WMSetLabelFont(note, fSmall);
 		WMSetLabelTextColor(note, cGray);
-		WMSetLabelText(note, "Stored in ~/GNUstep/Defaults/WMQtt");
-		WMMoveWidget(note, 16, 248);
+		WMSetLabelText(note, "Your own sounds: ~/GNUstep/Library/WMQtt/sounds/<name>.wav");
+		WMMoveWidget(note, 16, 418);
 		WMResizeWidget(note, 388, 16);
 		WMButton *cancel = WMCreateCommandButton(prefWin);
 		WMSetButtonText(cancel, "Cancel");
-		WMMoveWidget(cancel, 228, 290);
+		WMMoveWidget(cancel, 228, 460);
 		WMResizeWidget(cancel, 84, 26);
 		WMSetButtonAction(cancel, prefCancel, NULL);
 		WMButton *save = WMCreateCommandButton(prefWin);
 		WMSetButtonText(save, "Save");
-		WMMoveWidget(save, 320, 290);
+		WMMoveWidget(save, 320, 460);
 		WMResizeWidget(save, 84, 26);
 		WMSetButtonAction(save, prefSave, NULL);
 		WMRealizeWidget(prefWin);
@@ -1237,12 +1496,31 @@ static void showPrefs(void)
 	WMSetButtonSelected(pQuiet, prefQuiet);
 	WMSetButtonSelected(pSpeak, prefSpeak);
 	WMSetTextFieldText(pSpeakCmd, prefSpeakCmd);
+	WMSetButtonSelected(pSounds, prefSounds);
+	WMSetButtonSelected(pSoundAll, prefSoundAll);
+	WMSetButtonSelected(pNotify, prefNotify);
+	WMSetButtonSelected(pImages, prefImages);
+	WMSetButtonSelected(pShowLeft, prefShowLeft);
+	WMSetTextFieldText(pSoundCmd, prefSoundCmd);
 	WMSetTextFieldText(pCA, cfgCA);
 	WMMapWidget(prefWin);
 }
 
 enum { M_INFO, M_CONNECT, M_DISC, M_SIGNOUT, M_JOIN, M_LEAVE, M_TOPIC, M_PIN, M_UNPIN, M_ONLINE, M_AWAY, M_WIRE, M_HIDE, M_QUIT,
-       M_PREFS, M_DETACH, M_SENDFILE, M_REPLY, M_REACT, M_EDIT, M_DELETE, M_REMOVE, M_FIND, M_NICK };
+       M_PREFS, M_DETACH, M_SENDFILE, M_REPLY, M_REACT, M_EDIT, M_DELETE, M_REMOVE, M_FIND, M_NICK,
+       M_LOCK, M_INVITE, M_REKEY, M_HOLDERS, M_VERIFY, M_WHO, M_DEVICES, M_EXPORT, M_IMPORT };
+
+/* a passphrase asked for in a panel that shows dots */
+static char *askSecret(const char *title, const char *prompt)
+{
+	WMInputPanel *p = WMCreateInputPanel(scr, win, title, prompt, "", "OK", "Cancel");
+	WMSetTextFieldSecure(p->text, True);
+	WMMapWidget(p->win);
+	WMRunModalLoop(scr, WMWidgetView(p->win));
+	char *r = p->result == WAPRDefault ? WMGetTextFieldText(p->text) : NULL;
+	WMDestroyInputPanel(p);
+	return r;
+}
 
 static void menuCb(void *data, int code, Time t)
 {
@@ -1267,7 +1545,9 @@ static void runMenu(int cmd)
 				"MQTT 5 chat for Window Maker.\n\nRetained presence with Last Will, persistent sessions,\n"
 				"QoS 1 rooms, QoS 2 direct messages, receipts over\nresponse topics, expiring messages, topic aliases.\n\n"
 				"Signed and timestamped messages, verified nicknames,\nforward-secret direct messages, passphrase rooms,\n"
-				"edits, replies, reactions and moderated rooms.",
+				"edits, replies, reactions and moderated rooms.\n\n"
+				"Locked rooms with their own keys, safety codes,\none identity on several computers, files up to 100 MB,\n"
+				"pictures in the conversation, sounds and notifications.",
 				"OK", NULL, NULL);
 		break;
 	case M_CONNECT:
@@ -1314,6 +1594,98 @@ static void runMenu(int cmd)
 	case M_DELETE:
 		command("/delete");
 		break;
+	case M_LOCK:
+		if (cur && cur->isRoom && WMRunAlertPanel(scr, win, "Lock this room",
+		    "From now on, messages in this room are sealed with a key\nonly the people you invite will have.\n"
+		    "Whoever has the key can invite others and change the key.", "Lock", "Cancel", NULL) == WAPRDefault)
+			command("/lock");
+		break;
+	case M_INVITE:
+		if ((s = WMRunInputPanel(scr, win, "Invite to a locked room", "Give the room key to (nickname):", "", "Invite", "Cancel"))) {
+			char line[200];
+			snprintf(line, sizeof line, "/invite %s", s);
+			if (*s)
+				command(line);
+			wfree(s);
+		}
+		break;
+	case M_REKEY:
+		if ((s = WMRunInputPanel(scr, win, "Change the room key",
+		     "Leave these people out of the new key (names, or empty to just change it):", "", "Change key", "Cancel"))) {
+			char line[600];
+			snprintf(line, sizeof line, "/rekey %s", s);
+			command(line);
+			wfree(s);
+		}
+		break;
+	case M_HOLDERS:
+		command("/holders");
+		break;
+	case M_WHO:
+		command("/who");
+		break;
+	case M_DEVICES:
+		command("/devices");
+		break;
+	case M_VERIFY:
+		if ((s = WMRunInputPanel(scr, win, "Verify someone", "Nickname:", "", "Show code", "Cancel"))) {
+			Peer *p = *s ? wq_peer_nick(s) : NULL;
+			const char *code = p && !p->clash ? wq_safety_code(p) : NULL;
+			if (!code)
+				WMRunAlertPanel(scr, win, "Verify someone", p ? "This name is in use with an unexpected key." : "Nobody with that name has been seen.", "OK", NULL, NULL);
+			else {
+				char text[400];
+				snprintf(text, sizeof text, "Safety code for you and %s:\n\n%s\n\nCompare it with %s in person or on a call.\n"
+					 "If both of you see the same numbers, nobody is in between.", p->nick, code, p->nick);
+				if (WMRunAlertPanel(scr, win, "Safety code", text, "Same: mark verified", "Not now", NULL) == WAPRDefault) {
+					char line[80];
+					snprintf(line, sizeof line, "/verify %s yes", p->nick);
+					command(line);
+				}
+			}
+			wfree(s);
+		}
+		break;
+	case M_EXPORT: {
+		WMSavePanel *sp = WMGetSavePanel(scr);
+		if (WMRunModalFilePanelForDirectory(sp, win, getenv("HOME") ? getenv("HOME") : "/", "Save a copy of your identity", NULL)) {
+			char *f = WMGetFilePanelFileName(sp), err[300];
+			char *pass = f ? askSecret("Identity copy", "A passphrase to protect the copy (8 characters or more):") : NULL;
+			if (pass) {
+				if (wq_export_identity(f, pass, err, sizeof err))
+					WMRunAlertPanel(scr, win, "Identity copy", "Saved. On the other computer: WMQtt > Identity > Use a copy.\n"
+							"Anyone with the file and the passphrase can be you: keep both safe.", "OK", NULL, NULL);
+				else
+					WMRunAlertPanel(scr, win, "Identity copy", err, "OK", NULL, NULL);
+				memset(pass, 0, strlen(pass));
+				wfree(pass);
+			}
+			if (f)
+				wfree(f);
+		}
+		break;
+	}
+	case M_IMPORT: {
+		if (WMRunAlertPanel(scr, win, "Use an identity copy", "This computer will become the same person as the copy.\n"
+				    "Its own identity is kept as identity.key.old.", "Choose file", "Cancel", NULL) != WAPRDefault)
+			break;
+		WMOpenPanel *op = WMGetOpenPanel(scr);
+		if (WMRunModalFilePanelForDirectory(op, win, getenv("HOME") ? getenv("HOME") : "/", "Identity copy", NULL)) {
+			char *f = WMGetFilePanelFileName(op), err[300];
+			char *pass = f ? askSecret("Identity copy", "Passphrase of the copy:") : NULL;
+			if (pass) {
+				if (wq_import_identity(f, pass, err, sizeof err))
+					WMRunAlertPanel(scr, win, "Identity copy", "Done. Quit and start WMQtt again to use it.", "OK", NULL, NULL);
+				else
+					WMRunAlertPanel(scr, win, "Identity copy", err, "OK", NULL, NULL);
+				memset(pass, 0, strlen(pass));
+				wfree(pass);
+			}
+			if (f)
+				wfree(f);
+		}
+		break;
+	}
 	case M_DETACH:
 		openDetached(cur);
 		break;
@@ -1417,7 +1789,20 @@ static void buildMenu(void)
 	item(room, "Unpin", M_UNPIN, NULL);
 	item(room, "Send file...", M_SENDFILE, NULL);
 	item(room, "Open in own window", M_DETACH, "o");
+	item(room, "Lock room...", M_LOCK, NULL);
+	item(room, "Invite to locked room...", M_INVITE, NULL);
+	item(room, "Change room key...", M_REKEY, NULL);
+	item(room, "Key holders", M_HOLDERS, NULL);
 	WMMenuAddSubmenu(menu, "Room", room);
+	WMMenu *people = WMMenuCreate(appctx, "People");
+	item(people, "Who is online", M_WHO, NULL);
+	item(people, "Verify someone...", M_VERIFY, NULL);
+	WMMenuAddSubmenu(menu, "People", people);
+	WMMenu *ident = WMMenuCreate(appctx, "Identity");
+	item(ident, "My computers", M_DEVICES, NULL);
+	item(ident, "Copy for another computer...", M_EXPORT, NULL);
+	item(ident, "Use a copy...", M_IMPORT, NULL);
+	WMMenuAddSubmenu(menu, "Identity", ident);
 	WMMenu *msgm = WMMenuCreate(appctx, "Message");
 	item(msgm, "Reply...", M_REPLY, "r");
 	item(msgm, "React...", M_REACT, NULL);
@@ -1503,6 +1888,8 @@ static void tick(void *d)
 		runMenu(c);
 	}
 	wq_loop();
+	while (waitpid(-1, NULL, WNOHANG) > 0)	/* sound players and notifications that finished */
+		;
 	static int beat;
 	if (wireShown && wireDirty && ++beat % 5 == 0)
 		renderWire();
@@ -1682,6 +2069,9 @@ int main(int argc, char **argv)
 	wq_hooks.status = hookStatus;
 	wq_hooks.connected = hookConnected;
 	wq_hooks.joined = hookJoined;
+	wq_hooks.left = hookLeft;
+	wq_hooks.event = hookEvent;
+	findPlayer();
 	refreshLists();
 	updateHeader();
 	updateStatus();

@@ -320,12 +320,14 @@ static void draw(void)
 	if (!cur)
 		snprintf(t, sizeof t, " WMQtt");
 	else if (cur->isRoom)
-		snprintf(t, sizeof t, " #%s%s%s%s", cur->name, *cur->topic ? "  -  " : "", cur->topic,
-			 cur->denied ? "   (private: not a member)" : !cur->joined ? "   (not joined: /join)" : "");
+		snprintf(t, sizeof t, " #%s%s%s%s%s", cur->name, *cur->topic ? "  -  " : "", cur->topic,
+			 cur->denied ? "   (private: not a member)" : !cur->joined ? "   (not joined: /join)" : "",
+			 cur->lockEpoch > cur->keyEpoch ? "   (locked: you do not have the key)" : cur->lockEpoch ? "   (locked)" : "");
 	else {
 		Peer *p = wq_peer(cur->key + 1);
-		snprintf(t, sizeof t, " %s  (%s, end-to-end encrypted)", cur->name,
-			 !p || p->status == ST_OFF ? "offline" : p->status == ST_AWAY ? "away" : "online");
+		snprintf(t, sizeof t, " %s  (%s, end-to-end encrypted%s)", cur->name,
+			 !p || p->status == ST_OFF ? "offline" : p->status == ST_AWAY ? "away" : "online",
+			 p && p->verified ? ", verified" : p && p->clash ? ", UNEXPECTED KEY" : "");
 	}
 	attron(COLOR_PAIR(C_BAR));
 	mvhline(0, 0, ' ', W);
@@ -394,7 +396,7 @@ static void hookMsg(Conv *c, Msg *m, int live)
 {
 	if (live && !m->mine && !m->sys && c != cur) {
 		c->unread++;
-		if (!c->isRoom || strcasestr(m->text, myNick))
+		if (!c->isRoom || strcasestr(m->text, myNick) || m->file)
 			beep();
 	}
 	dirty = 1;

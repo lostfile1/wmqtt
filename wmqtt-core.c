@@ -1738,6 +1738,8 @@ static void receiveChunk(Conv *c, const struct mosquitto_message *msg, const mos
 			histWrite(c, (long)m->ts, m->uid, m->nick, m->mine | m->trust << 1, m->mid, NULL, "", buf);
 			if (wq_hooks.msg)
 				wq_hooks.msg(c, m, live);
+			if (live && m->file && !m->mine && wq_hooks.event)
+				wq_hooks.event(c, "file");
 		}
 		changed(c);
 	}
@@ -1771,6 +1773,8 @@ static void takeRoomKey(const Hdr *h, const char *text)
 	char ck[80];
 	snprintf(ck, sizeof ck, "#%s", room);
 	Conv *c = wq_find(ck);
+	if (fresh && strcmp(h->uid, myUid) && wq_hooks.event)
+		wq_hooks.event(c ? c : cur, "key");
 	if (fresh && strcmp(h->uid, myUid))
 		wq_sys(c ? c : cur, "%s gave you the key to the locked room #%s (generation %d).%s", h->nick, room, epoch,
 		       c && c->joined ? "" : " /join it to read along.");
@@ -1836,8 +1840,10 @@ static void chatArrived(Conv *c, const struct mosquitto_message *msg, const mosq
 	}
 	int mine = !strcmp(h->uid, myUid) && trust == TRUST_OK;
 	time_t ts = live ? 0 : (time_t)atol(h->ts);
-	addMsg(c, h->uid, h->nick, text, mine, 0, burnAt, h->mid, trust, h->ref, ts, live);
+	Msg *added = addMsg(c, h->uid, h->nick, text, mine, 0, burnAt, h->mid, trust, h->ref, ts, live);
 	free(text);
+	if (live && added->file && !mine && wq_hooks.event)
+		wq_hooks.event(c, "file");
 	if (!live)
 		return;
 	c->typingUntil = 0;
@@ -1936,6 +1942,8 @@ static void onPresence(const struct mosquitto_message *msg, const Hdr *h, const 
 		       ? "WARNING: someone is using the name %s with a different key than the one you verified. Do not trust them until you have checked with %s in person. /trust %s accepts the new key."
 		       : "Careful: someone new is using the name %s with a different key. /trust %s accepts the new key.%s",
 		       p->nick, p->nick, knownWasVerified(p->nick) ? p->nick : "");
+	if (clash && !p->clash && wq_hooks.event)
+		wq_hooks.event(cur, "warning");
 	p->clash = clash;
 	p->verified = !clash && knownVerified(p->nick, p->uid);
 	p->status = bestStatus(p);
@@ -1944,6 +1952,8 @@ static void onPresence(const struct mosquitto_message *msg, const Hdr *h, const 
 		wq_sys(cur, "%s is %s", p->nick, p->status == ST_OFF ? "offline" : "online");
 		if (p->status != ST_OFF && wq_hooks.joined)
 			wq_hooks.joined(p);
+		if (p->status == ST_OFF && wq_hooks.left)
+			wq_hooks.left(p);
 	}
 	char key[80];
 	snprintf(key, sizeof key, "@%s", p->uid);
@@ -2075,6 +2085,13 @@ static void on_message(struct mosquitto *mq, void *o, const struct mosquitto_mes
 				return;
 			const char *other = copy ? to : h.uid;
 			snprintf(ctx, sizeof ctx, "@%s", copy ? to : myUid);
+			if (!strcmp(h.op, "roomkey")) {	/* a room key: no chat window for it */
+				Conv tmp;
+				memset(&tmp, 0, sizeof tmp);
+				snprintf(tmp.key, sizeof tmp.key, "@%s", other);
+				chatArrived(&tmp, msg, props, &h, ctx, 1, 0);
+				return;
+			}
 			Peer *p = wq_peer(other);
 			Conv *c = wq_dm(other, p && !p->clash ? p->nick : copy ? to : h.nick);
 			if (c)
@@ -3060,10 +3077,13 @@ static int giveKey(Conv *room, const RoomKey *k, const char *uid)
 		return 0;
 	tohex(hx, k->key, 32);
 	snprintf(data, sizeof data, "%d:%s:%s", k->epoch, hx, k->holders);
-	Conv *dm = wq_dm(p->uid, p->nick);
+	Conv dm;	/* not a chat: nothing appears in the list */
+	memset(&dm, 0, sizeof dm);
+	snprintf(dm.key, sizeof dm.key, "@%s", p->uid);
+	scopy(dm.name, sizeof dm.name, p->nick);
 	char mid[24];
 	int pmid;
-	return dm && sendItem(dm, "roomkey", room->name, data, (int)strlen(data), NULL, 0, 0, mid, &pmid) == MOSQ_ERR_SUCCESS;
+	return sendItem(&dm, "roomkey", room->name, data, (int)strlen(data), NULL, 0, 0, mid, &pmid) == MOSQ_ERR_SUCCESS;
 }
 
 /* sends a key to every holder but us; the names that could not be reached go into missed */

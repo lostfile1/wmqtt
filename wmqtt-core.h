@@ -110,6 +110,8 @@ typedef struct {
 	void (*connected)(int resumed, const char *caps);
 	void (*typing)(Conv *c);
 	void (*joined)(Peer *p);	/* someone came online (live, not at subscribe) */
+	void (*left)(Peer *p);		/* someone went offline (live) */
+	void (*event)(Conv *c, const char *what);	/* "file" arrived, "warning" (a key changed), "key" (got a room key) */
 } WqHooks;
 
 extern WqHooks wq_hooks;
