@@ -14,7 +14,7 @@
  * of them.
  *
  *   wmqtt-archive -s space [-h host] [-p port] [-u user] [-d dir]
- *                 [-n name] [--tls] [--cafile file]
+ *                 [-n name] [--tls] [--cafile file] [--max-file MB]
  *   The broker password is read from the environment: WMQTT_PASSWORD.
  */
 #include <mosquitto.h>
@@ -30,7 +30,7 @@
 #include <sys/stat.h>
 
 #define SESSION_EXPIRY (7 * 24 * 3600)
-#define REPLAY_MAX 200
+#define REPLAY_MAX 1000		/* lines replayed per request; a part of a big file is one line */
 
 static char base[96], dir[400] = ".";
 static char seen[256][24];	/* recent message ids: QoS 1 may deliver twice */
@@ -88,8 +88,12 @@ static void dec(char *s)
 typedef struct {
 	char props[6000];	/* k=v&k=v, encoded */
 	char mid[24], ts[24], since[24];
-	int skip;		/* burning messages and files are not archived */
+	int skip;		/* burning messages are not archived */
+	int isFile;
+	long size;		/* a big file's whole size */
 } Hdr;
+
+static long maxFile = 25L * 1024 * 1024;	/* bigger files are not kept; 0: no files */
 
 static void readHdr(const mosquitto_property *props, Hdr *h)
 {
@@ -104,8 +108,12 @@ static void readHdr(const mosquitto_property *props, Hdr *h)
 			level(h->ts, sizeof h->ts, v);
 		else if (!strcmp(k, "since"))
 			level(h->since, sizeof h->since, v);
-		else if (!strcmp(k, "burn") || !strcmp(k, "file"))
+		else if (!strcmp(k, "burn"))
 			h->skip = 1;
+		else if (!strcmp(k, "file"))
+			h->isFile = 1;
+		else if (!strcmp(k, "size"))
+			h->size = atol(v);
 		if (strcmp(k, "room")) {	/* "room" is added on replay */
 			enc(ek, sizeof ek, k);
 			enc(ev, sizeof ev, v);
@@ -124,6 +132,8 @@ static void record(const char *room, const struct mosquitto_message *msg, const 
 	char path[520], *ct = NULL, ctype[100] = "text/plain";
 	readHdr(props, &h);
 	if (h.skip || !*h.mid)
+		return;
+	if (h.isFile && ((h.size > msg->payloadlen ? h.size : msg->payloadlen) > maxFile))
 		return;
 	for (int i = 0; i < 256; i++)
 		if (!strcmp(seen[i], h.mid))
@@ -144,10 +154,24 @@ static void record(const char *room, const struct mosquitto_message *msg, const 
 	if (ts > now + 600 || ts < now - SESSION_EXPIRY)
 		ts = now;
 	fprintf(f, "v2\t%ld\t%s\t%s\t", ts, ctype, h.props);
-	for (int i = 0; i < msg->payloadlen; i++)
-		fprintf(f, "%02x", ((unsigned char *)msg->payload)[i]);
-	fputc('\n', f);
+	static const char hx[] = "0123456789abcdef";
+	char *out = malloc((size_t)msg->payloadlen * 2 + 2);
+	for (int i = 0; out && i < msg->payloadlen; i++) {
+		unsigned char b = ((unsigned char *)msg->payload)[i];
+		out[i * 2] = hx[b >> 4];
+		out[i * 2 + 1] = hx[b & 15];
+	}
+	if (out) {
+		out[msg->payloadlen * 2] = '\n';
+		fwrite(out, 1, (size_t)msg->payloadlen * 2 + 1, f);
+		free(out);
+	}
 	fclose(f);
+}
+
+static int nib(char c)
+{
+	return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 0;
 }
 
 static void replay(struct mosquitto *m, const struct mosquitto_message *msg, const mosquitto_property *props)
@@ -172,22 +196,23 @@ static void replay(struct mosquitto *m, const struct mosquitto_message *msg, con
 	long since = atol(h.since);
 	snprintf(path, sizeof path, "%s/%s.log", dir, room);
 	FILE *f = fopen(path, "r");
-	static char *ring[REPLAY_MAX];
+	/* first pass: where the newest lines start (files make lines big, so they are not kept in memory) */
+	static long ring[REPLAY_MAX];
 	int n = 0;
 	char *line = NULL;
 	size_t cap = 0;
-	while (f && getline(&line, &cap, f) > 0) {
-		if (strncmp(line, "v2\t", 3) || atol(line + 3) <= since)
-			continue;	/* older WMQtt versions' lines are not replayed */
-		free(ring[n % REPLAY_MAX]);
-		ring[n++ % REPLAY_MAX] = strdup(line);
+	long at = 0;
+	ssize_t got;
+	while (f && (got = getline(&line, &cap, f)) > 0) {
+		if (!strncmp(line, "v2\t", 3) && atol(line + 3) > since)	/* older versions' lines are not replayed */
+			ring[n++ % REPLAY_MAX] = at;
+		at += got;
 	}
-	if (f)
-		fclose(f);
-	free(line);
 	int sent = 0;
-	for (int i = n > REPLAY_MAX ? n - REPLAY_MAX : 0; i < n; i++) {
-		char *fld[5], *s = ring[i % REPLAY_MAX];
+	for (int i = n > REPLAY_MAX ? n - REPLAY_MAX : 0; f && i < n; i++) {
+		if (fseek(f, ring[i % REPLAY_MAX], SEEK_SET) || getline(&line, &cap, f) <= 0)
+			continue;
+		char *fld[5], *s = line;
 		int k = 0;
 		for (; k < 5 && s; k++) {
 			fld[k] = s;
@@ -200,11 +225,8 @@ static void replay(struct mosquitto *m, const struct mosquitto_message *msg, con
 		fld[4][strcspn(fld[4], "\n")] = 0;
 		size_t plen = strlen(fld[4]) / 2;
 		unsigned char *payload = malloc(plen + 1);
-		for (size_t j = 0; j < plen; j++) {
-			unsigned v = 0;
-			sscanf(fld[4] + j * 2, "%2x", &v);
-			payload[j] = (unsigned char)v;
-		}
+		for (size_t j = 0; j < plen; j++)
+			payload[j] = (unsigned char)(nib(fld[4][j * 2]) << 4 | nib(fld[4][j * 2 + 1]));
 		mosquitto_property *p = NULL;
 		char *save = NULL;
 		for (char *kv = strtok_r(fld[3], "&", &save); kv; kv = strtok_r(NULL, "&", &save)) {
@@ -222,15 +244,16 @@ static void replay(struct mosquitto *m, const struct mosquitto_message *msg, con
 		if (corr)
 			mosquitto_property_add_binary(&p, MQTT_PROP_CORRELATION_DATA, corr, clen);
 		mosquitto_property_add_int32(&p, MQTT_PROP_MESSAGE_EXPIRY_INTERVAL, 300);
-		mosquitto_publish_v5(m, NULL, rt, (int)plen, payload, 1, false, p);
+		int prc = mosquitto_publish_v5(m, NULL, rt, (int)plen, payload, 1, false, p);
+		if (prc)
+			fprintf(stderr, "replay publish failed: %s\n", mosquitto_strerror(prc));
 		mosquitto_property_free_all(&p);
 		free(payload);
 		sent++;
 	}
-	for (int i = 0; i < REPLAY_MAX; i++) {
-		free(ring[i]);
-		ring[i] = NULL;
-	}
+	if (f)
+		fclose(f);
+	free(line);
 	printf("replayed %d lines of #%s to %s\n", sent, room, rt);
 	fflush(stdout);
 	free(rt);
@@ -301,8 +324,11 @@ int main(int argc, char **argv)
 			snprintf(dir, sizeof dir, "%s", v), i++;
 		else if (!strcmp(a, "-n") && v)
 			snprintf(name, sizeof name, "%s", v), i++;
+		else if (!strcmp(a, "--max-file") && v)
+			maxFile = (long)(atof(v) * 1024 * 1024), i++;
 		else {
 			fprintf(stderr, "usage: wmqtt-archive -s space [-h host] [-p port] [-u user] [-d dir] [-n name] [--tls] [--cafile file]\n"
+				"                     [--max-file MB]   files up to this size are kept (default 25, 0: none)\n"
 				"       broker password: environment variable WMQTT_PASSWORD\n");
 			return 2;
 		}

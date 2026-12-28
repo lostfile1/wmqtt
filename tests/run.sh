@@ -233,6 +233,9 @@ check "a 3 MB file is sent in parts"                      "[ $rc = 0 ]"
 check "it arrives whole"                                  "waitfor $T/bob.out '^msg\t#general\talice\tok\t.*big.bin \(\d+ [KM]B\), saved as ' 10"
 BIGPATH=$(grep -aoP 'big.bin \(\d+ [KM]B\), saved as \K\S+' $T/bob.out | head -1)
 check "and is the same file"                              "cmp -s $T/big.bin '$BIGPATH'"
+WMQTT_PASSWORD=pw-bridge-123 $BIN/wmqtt-say -p $P -u bridge --dir $T/id-newbie -n newbie -r general --listen --history --raw --for 4 > $T/newbie.out 2>&1
+NEWPATH=$(grep -aoP '^hist\t.*big.bin \(\d+ [KM]B\), saved as \K\S+' $T/newbie.out | head -1)
+check "the archive keeps files for people who join later"  "[ -n '$NEWPATH' ] && cmp -s $T/big.bin '$NEWPATH'"
 truncate -s 105000000 $T/huge.bin
 check "a file over 100 MB is refused"                     "! SAY alice -r general --file $T/huge.bin > /dev/null 2>&1"
 rm -f $T/huge.bin
