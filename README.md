@@ -12,18 +12,30 @@ reply to and react to messages, send files up to 100 MB, see pictures right in
 the conversation, and rooms can be private, read-only or moderated. The window
 client has sound effects and desktop notifications.
 
+0.7 adds a local passphrase for everything kept on disk, text formatting and
+clickable links, status texts, voice notes, polls, threads, a room directory,
+names the broker vouches for, locked-room keys that move forward every day,
+and `wmqtt-bot`, a chat bot made of small scripts (one of them answers in the
+Zack voice).
+
 | Program | What it is |
 |---|---|
 | `wmqtt` | the Window Maker client |
 | `wmqtt-term` | the same chat in a terminal, for servers and machines without X |
-| `wmqtt-say` | post from scripts, cron jobs and bots, or listen and print |
+| `wmqtt-say` | post from scripts and cron jobs, or listen and print |
+| `wmqtt-bot` | a bot: `!command` runs a script from a folder, timers run on their own |
 | `wmqtt-archive` | service: gives rooms a history |
 | `wmqtt-signup` | service: lets people register their own broker account |
 | `wmqtt-admin` | tool: private rooms, read-only rooms, members and moderators |
 
 Tested with Window Maker 0.96 and Mosquitto 2.0.18 over plain TCP and TLS,
 with and without broker accounts, and across two bridged brokers.
-`make test` runs 67 end-to-end checks, and GitHub Actions runs them on every push.
+`make test` runs 90 end-to-end checks, and GitHub Actions runs them on every push.
+
+**0.7 talks to 0.6**, with two exceptions: locked rooms (0.7 keys move forward
+every day, so lock rooms again once everyone has 0.7), and polls, which 0.6
+shows as an ordinary line of text. On a server with accounts, run
+`wmqtt-signup --setup` again after upgrading: it adds the rules for names.
 
 **0.6 does not talk to 0.5.** Presence moved to one topic per computer
 (`B/presence/<uid>/<computer>`) and direct messages are now sealed for each
@@ -51,7 +63,7 @@ Packages:
   clients) and `wmqtt-server` (archive, sign-up, admin and their systemd
   units). GitHub Actions builds them too: see the run's artifacts.
 - **Arch**: `packaging/arch/PKGBUILD` builds the same two packages from the
-  `v0.6` tag (`makepkg -si` in that folder).
+  `v0.7` tag (`makepkg -si` in that folder).
 - **systemd** without a package: `sudo make install install-services
   PREFIX=/usr` installs `wmqtt-signup.service` and `wmqtt-archive@.service`
   (see "Running the services" below).
@@ -92,11 +104,24 @@ commands work in `wmqtt` and `wmqtt-term`:
     /rekey [nick...]     make a new key, leaving those people out
     /holders             who has the room's key
     /devices             your computers that are online
+    /status [text]       your status text ("at lunch"); empty clears it
+    /whois nick          key, account, computers, status and rooms of someone
+    /rooms               the room directory: every room seen, busiest first
+    /poll question | option | option ...   ask (2 to 10 options)
+    /vote n [nick]       vote in the last poll (or nick's); again to change your vote
+    /thread [nick]       the last message's thread, from its start
 
-In the window client the Message menu has Reply, React, Edit, Delete and
-Remove, the Room menu has Lock, Invite, Change key and Key holders, People has
-Verify someone, and Identity copies your identity to another computer. Find in
-history is in the app menu.
+Formatting works in every message: `*bold*`, `_italic_`, `` `code` ``, and
+links (`http://`, `https://`) are underlined. Double-click a link in the window
+client to open it in your browser (it uses `xdg-open`), or use Message > Open
+last link.
+
+In the window client the Message menu has Reply, React, Edit, Delete, Remove,
+Show thread, Vote, Open last link and the voice note items; the Room menu has
+Lock, Invite, Change key, Key holders, Room directory and New poll; People has
+Verify someone; Status has Set status text; and Identity copies your identity
+to another computer and sets the local passphrase. Find in history is in the
+app menu.
 
 Files arrive in `~/GNUstep/Library/WMQtt/<space>/files/`. They are signed and
 encrypted like messages, are never opened automatically, and a file from an
@@ -126,6 +151,37 @@ time: each has its own presence, its own connection and its own daily prekeys.
 Direct messages to you are sealed for each of your computers, and what you
 send from one shows on the others. `/devices` lists the ones online.
 
+### Voice notes
+
+Message > Record voice note (or `/record` in `wmqtt-term`) records from your
+microphone with `parecord`, `pw-record` or `arecord`; Stop and send (`/stop`)
+sends it, Cancel recording (`/cancel`) throws it away. It stops by itself after
+two minutes. With `opusenc` (opus-tools) or `ffmpeg` installed, it is
+compressed to Opus, about 3 KB a second; without, it goes as WAV. A voice note
+shows as "▶ voice note"; Message > Play last voice note (`/play`) plays it with
+`pw-play`, `paplay`, `mpv` or `ffplay`. It travels like any other file: signed,
+sealed, and kept by the archive.
+
+### Polls and threads
+
+`/poll Lunch where? | pizza | tacos | noodles` (or Room > New poll) asks the
+room. Everyone gets one vote and can change it (`/vote 2`, or Message > Vote);
+the window client shows a bar and the names under each option. Votes travel as
+signed changes, like reactions, so the archive replays them too.
+
+Replies already point at what they answer. A message that has replies shows
+"[3 replies]", and Message > Show thread opens the whole thread, from its first
+message, in a window of its own; what you type there answers the thread.
+`/thread` prints it in either client.
+
+### Status text and the room directory
+
+`/status at lunch` (Status > Set status text) shows next to your name in the
+people list, in direct chats and in `--who`, until you clear it. Clients also
+tell each other which public rooms they are in (never private or locked ones),
+so Room > Room directory (`/rooms`) lists every room seen in the space with how
+many people are in it now. Double-click one to join.
+
 ### Safety codes
 
 Trust on first use protects a name from the moment you first see it. To be
@@ -134,6 +190,30 @@ Verify someone) shows a 30-digit code made from both your keys. Alice sees the
 same code for you. Compare them in person or on a call; if they match, mark her
 verified. Verified people get a check mark in the people list, and if anyone
 ever shows up with her name and a different key, you get a loud warning.
+
+### A local passphrase for what is on disk
+
+Your keys, room keys, name book and history are files in
+`~/GNUstep/Library/WMQtt`. Identity > Local passphrase (or `wmqtt-say --as-me
+--protect`) seals all of them with a random key, and seals that key with a
+passphrase you choose (PBKDF2-SHA256, AES-256-GCM). WMQtt then asks for it when
+it starts (`wmqtt-term` and `wmqtt-say` ask too, or read `WMQTT_LOCAL_PHRASE`).
+History lines are sealed one by one, so new lines are still just added at the
+end. Received files are not included: they stay ordinary files. There is no
+way back if you forget it. Remove it the same way (`--unprotect`).
+
+### Names the broker vouches for
+
+On a server set up with `wmqtt-signup --setup`, each account may publish one
+thing no other account can: its own name, `B/name/<account>`, saying which key
+it uses. Clients publish it when they log in. From then on a name that belongs
+to an account belongs to that account's key for everyone, also for people who
+never saw it before: someone else using that name is shown as "[name registered
+to someone else]", even to newcomers. People whose name the broker vouches for
+get a ® in the people list, and `/whois` shows their account. Without accounts
+(or on other brokers) names work as before, by trust on first use. A bot
+logging in with someone's account does not take over their name unless it is
+given `--claim-name`.
 
 ## Window Maker integration
 
@@ -199,10 +279,47 @@ second one takes the session over from the first.
     wmqtt-term -h broker.example -u alice -s lobby
 
 It asks for the broker password and the space passphrase, or reads them from
-`WMQTT_PASSWORD` and `WMQTT_PHRASE`. Tab or Ctrl-N switches conversations,
-Ctrl-P goes back, PgUp/PgDn scroll, `/go name` jumps to one, `/quit` leaves.
+`WMQTT_PASSWORD` and `WMQTT_PHRASE` (and the local passphrase, if you set one,
+from `WMQTT_LOCAL_PHRASE`). Tab or Ctrl-N switches conversations, Ctrl-P goes
+back, PgUp/PgDn scroll, `/go name` jumps to one, `/quit` leaves. Formatting
+shows as bold, italic and underlined links; polls show their options and
+counts; `/record`, `/stop`, `/cancel` and `/play` handle voice notes.
 
-## wmqtt-say: bots and scripts
+## wmqtt-bot: a bot made of scripts
+
+    wmqtt-bot -r general -r ops -u botty     # broker password in WMQTT_PASSWORD
+
+Someone types `!roll 2d6` in a room the bot is in, or in a direct message to
+it, and the bot runs the program `roll` from its scripts folder with `2d6` as
+its argument. Each line the program prints is posted back as it comes, so a
+script can take its time (`!remind 10m tea` sleeps, then answers). Programs run
+directly, never through a shell; only programs in the folder can run, and
+only signed messages from people whose name checks out start anything.
+`--only alice,bob` limits who may use it.
+
+Lines that start with `@reply` answer the message that asked, `@file path` and
+`@voice path` send a file or voice note, `@status text` sets the bot's status
+and `@poll question | a | b` asks a poll. Scripts named `every-10m-name` or
+`every-2h-name` run on their own, into the first room. Every script gets
+`WMQTT_ROOM`, `WMQTT_NICK`, `WMQTT_UID`, `WMQTT_VERIFIED`, `WMQTT_TEXT` and a
+folder of its own in `WMQTT_BOT_STATE`. `!help` lists the commands.
+
+The scripts folder is `--bots dir`, else `~/.wmqtt-bot/bots`, else the
+examples installed in `/usr/share/wmqtt/bots`:
+
+| Script | What it does |
+|---|---|
+| `roll` | `!roll 3d6` |
+| `remind` | `!remind 10m tea is ready` (s, m or h, up to a day) |
+| `say` | `!say hello` answers with a voice note in the [Zack](https://github.com/lostfile1/zack) voice (`VOICE=elf` and so on) |
+| `time`, `uptime` | the bot machine's time, uptime and load |
+| `rss` | `!rss add URL`, `!rss list`, `!rss`; `every-30m-rss` posts new items |
+| `every-10m-disk` | warns once when a disk is over 90% full (`DISK_LIMIT`), and when it is back |
+
+Copy the folder to `~/.wmqtt-bot/bots` to change or add scripts; any language
+works, as long as the file is executable.
+
+## wmqtt-say: scripts and cron jobs
 
 Anything that can run a command can post. Messages are signed (and encrypted)
 exactly like the clients' messages.
@@ -224,7 +341,9 @@ By default it is a bot with an identity of its own, kept in `~/.wmqtt-say`
 not appear and disappear in everyone's people list; `--listen` does show the
 bot as online.
 
-`--cmd "/command"` runs any chat command, as often as you like:
+`--claim-name` publishes the account's name for this identity (see "Names
+the broker vouches for"); `--protect` and `--unprotect` set and remove a local
+passphrase. `--cmd "/command"` runs any chat command, as often as you like:
 `wmqtt-say -r vault --cmd /lock --cmd "/invite alice"`, or `--cmd "/verify
 bob"` to print a safety code. `--export-identity file` and `--import-identity
 file` copy an identity (passphrase in `WMQTT_ID_PHRASE`, or asked for). With
@@ -250,6 +369,9 @@ one broker.
 | `B/room/<room>/msg` | 1 | no | messages, edits, deletions, reactions |
 | `B/room/<room>/mod` | 1 | no | removals by moderators (only they may publish here) |
 | `B/room/<room>/lock` | 1 | yes | the generation of a locked room's key |
+| `B/profile/<uid>` | 1 | yes | status text and the public rooms someone is in, signed |
+| `B/name/<account>` | 1 | yes | the key an account uses; only that account may publish it |
+| `wmqtt/_broker/names` | 1 | yes | "enforced", from `wmqtt-signup`: this broker vouches for names |
 | `B/room/<room>/typing/<uid>` | 0 | no | typing notices |
 | `B/user/<uid>/dm` | 2 | no | direct messages, their edits and reactions, room keys, and copies of what you sent from another computer |
 | `B/user/<uid>/ack` | 1 | no | delivery receipts |
@@ -314,9 +436,18 @@ another computer makes a passphrase-protected copy).
   AES-256-GCM): messages, edits, reactions, topic lines and pins. Everyone in
   the space needs the same passphrase; a wrong one shows `[encrypted with a
   different passphrase]`. It is kept in memory only.
-- **Locked rooms** have a random AES-256-GCM key per generation, handed out
-  inside forward-secret direct messages. A new generation leaves out whoever
-  you name, so they can't read what follows.
+- **Locked rooms** have a random key per generation, handed out inside
+  forward-secret direct messages. A new generation leaves out whoever you
+  name, so they can't read what follows. Within a generation the key moves
+  forward every day (each day's key is a hash of the day before, and messages
+  are sealed with a key made from it), and days older than eight are
+  forgotten, so a stolen key opens at most the last eight days. Someone
+  invited today gets today's key, not the earlier ones.
+- **On disk**: with a local passphrase, everything WMQtt keeps except
+  received files is sealed (see above).
+- **Names**: where `wmqtt-signup` runs, the broker itself lets only an account
+  publish its own name, so a name can't be taken over even by someone a
+  client meets first.
 - **Safety codes**: SHA-256 over both signing keys, shown as six groups of
   five digits, the same on both sides.
 - **Big files**: each part is signed and sealed separately; the file's size
@@ -460,23 +591,28 @@ push and builds the Debian packages.
   that day, a recorded message that is no longer in a client's recent memory
   could be shown again.
 - A passphrase room has one shared key: someone who leaves still knows it.
-  Lock the room and `/rekey` to leave someone out. Room keys don't have
-  forward secrecy, so an old key opens old messages of that generation.
-  Topic lines and pins of a locked room still use the space passphrase.
+  Lock the room and `/rekey` to leave someone out. A locked room's key
+  forgets days older than eight; within those eight days a stolen key opens
+  what was said. Topic lines and pins of a locked room still use the space
+  passphrase.
 - Anyone holding a locked room's key can invite and rekey; there is no owner.
   `/rekey` can only reach people whose computers have been seen online.
 - Copying an identity to another computer starts from the copy: history,
   nickname book and room keys you held before stay on the first computer
   (room keys you get later reach both).
 - Forward secrecy covers messages on the network and at the broker, not your
-  local history file.
+  local history file: set a local passphrase to protect that.
+- Which rooms you are in is visible to everyone in the space (that is how the
+  directory counts), except private and locked rooms.
+- Formatting is the small set above, not full Markdown.
 - Moderator removals aren't archived. Someone offline for more than a day
   who catches up from the archive may still see a removed message.
 - Edits and reactions only apply to messages in a client's recent history.
 - Files are limited to 100 MB, and pictures are shown up to 30 MB.
-- Speech and sound effects need a player and an audio device; both were
-  tested here with stand-in programs, not with real sound. Notifications
-  need `notify-send` and a notification daemon.
+- Speech, sound effects and voice notes need a player, a microphone and an
+  audio device; they were tested here with stand-in programs, not with real
+  sound (Zack's voice notes were made and sent for real). Notifications need
+  `notify-send` and a notification daemon.
 - The Arch PKGBUILD has not been built on Arch yet (the Debian packages and
   systemd units were built and checked).
 - Tested against Mosquitto only.

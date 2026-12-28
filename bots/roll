@@ -1,0 +1,14 @@
+#!/bin/sh
+# !roll 2d6   (default 1d6, up to 20 dice of up to 1000 sides)
+spec=${1:-1d6}
+n=${spec%%d*}; s=${spec#*d}
+case "$n$s" in *[!0-9]*|'') echo "Use it like: !roll 2d6"; exit 0;; esac
+[ -z "$n" ] && n=1
+[ "$n" -ge 1 ] && [ "$n" -le 20 ] && [ "$s" -ge 2 ] && [ "$s" -le 1000 ] || { echo "1 to 20 dice of 2 to 1000 sides"; exit 0; }
+total=0; rolls=""
+i=0
+while [ $i -lt "$n" ]; do
+	r=$(( $(od -An -N2 -tu2 /dev/urandom) % s + 1 ))
+	total=$((total + r)); rolls="$rolls $r"; i=$((i + 1))
+done
+echo "@reply $WMQTT_NICK rolled $spec:$rolls = $total"

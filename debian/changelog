@@ -1,3 +1,12 @@
+wmqtt (0.7) unstable; urgency=medium
+
+  * Local passphrase for keys and history, text formatting and links, status
+    text, daily key ratchet for locked rooms, voice notes, wmqtt-bot with
+    example scripts, broker-enforced account names, threads, polls and a room
+    directory.
+
+ -- lostfile1 <lostfile1@users.noreply.github.com>  Sun, 27 Dec 2026 22:27:44 -0500
+
 wmqtt (0.6) unstable; urgency=medium
 
   * Several computers per identity, safety codes, locked rooms with their own

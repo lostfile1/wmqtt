@@ -2599,7 +2599,13 @@ static void onProfile(const struct mosquitto_message *msg, const Hdr *h, const c
 	for (char *c = p->note; *c; c++)
 		if ((unsigned char)*c < 32)
 			*c = ' ';
-	level(p->rooms, sizeof p->rooms, h->rooms, 2);
+	{	/* room names and the commas between them, nothing else */
+		size_t j = 0;
+		for (const char *q = h->rooms; *q && j + 1 < sizeof p->rooms; q++)
+			if (isalnum((unsigned char)*q) || *q == '-' || *q == '_' || *q == ',')
+				p->rooms[j++] = (char)tolower((unsigned char)*q);
+		p->rooms[j] = 0;
+	}
 	for (int k = 0; wq_names_enforced && k < nnames; k++)
 		if (!strcmp(names[k].uid, p->uid))
 			scopy(p->account, sizeof p->account, names[k].account);

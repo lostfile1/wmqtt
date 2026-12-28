@@ -69,7 +69,7 @@ sleep 0.5
 
 echo "== accounts"
 signup() { WMQTT_PASSWORD="$2" WMQTT_INVITE="${3:-tea}" $BIN/wmqtt-say -p $P --signup "$1"; }
-for u in alice bob carol dave eve gina archive bridge; do signup $u "pw-$u-123" > $T/signup-$u.out 2>&1; done
+for u in alice bob carol dave eve gina botty archive bridge; do signup $u "pw-$u-123" > $T/signup-$u.out 2>&1; done
 check "accounts are created through wmqtt-signup"   "grep -q 'account created' $T/signup-alice.out && grep -q 'account created' $T/signup-archive.out"
 check "a wrong invite code is refused"              "! signup mallory pw-mallory-1 wrongcode > $T/m.out 2>&1 && grep -q invite $T/m.out"
 check "a taken name is refused"                     "! signup alice another-pass-1 > $T/m2.out 2>&1 && grep -q taken $T/m2.out"
@@ -288,6 +288,29 @@ check "a later day's key comes from the earlier one"      "waitfor $T/alice2v.ou
 WMQTT_TEST_CLOCK_OFFSET=1728000 WMQTT_PASSWORD=pw-alice-123 $BIN/wmqtt-say -p $P -u alice --dir $T/id-alice2 -n alice -r vault --cmd /holders > /dev/null 2>&1
 DAY=$(( $(date +%s) / 86400 + 20 - 8 ))
 check "keys older than eight days are forgotten"          "grep -qP '^vault\t2\t$DAY\t' $T/id-alice2/Library/WMQtt/lobby/roomkeys"
+
+echo "== bot kit"
+ZACKDIR=$(dirname "$(command -v zack 2>/dev/null || echo "${ZACK:-/nonexistent/zack}")")	# ZACK=/path/to/zack to test voice notes
+WMQTT_PASSWORD=pw-botty-123 PATH="$ZACKDIR:$PATH" stdbuf -oL $BIN/wmqtt-bot -p $P -u botty --dir $T/id-bot -n botty -r general --bots $BIN/bots > $T/bot.log 2>&1 & PIDS+=($!)
+waitfor $T/bot.log 'scripts from' 5; sleep 1.5
+SAY alice -r general "!roll 3d6" > /dev/null 2>&1
+check "a command runs its script and replies"             "waitfor $T/carol.out '^msg\t#general\tbotty\tok\t\w+\t\w+\talice rolled 3d6: \d+ \d+ \d+ = \d+' 6"
+SAY alice -r general "!help" > /dev/null 2>&1
+check "!help lists the commands"                          "waitfor $T/carol.out '^msg\t#general\tbotty\tok\t.*Commands: .*!roll' 6"
+SAY alice -r general "!remind 2s stretch your legs" > /dev/null 2>&1
+check "scripts can take their time (a reminder)"          "waitfor $T/carol.out '^msg\t#general\tbotty\tok\t.*alice, reminder: stretch your legs' 8"
+mosquitto_pub -p $P -u eve -P pw-eve-123 -V mqttv5 -t wmqtt/lobby/room/general/msg -q 1 -m "!roll 1d6" \
+	-D publish user-property uid 0123456789abcdef -D publish user-property nick alice -D publish user-property mid forged2
+sleep 1.5
+check "an unsigned message never runs anything"           "[ \$(grep -c 'ran roll' $T/bot.log) = 1 ]"
+SAY alice -r general "!../../bin/sh" > /dev/null 2>&1
+SAY alice -r general "!say hello from the robot" > /dev/null 2>&1
+if [ -x "$ZACKDIR/zack" ]; then
+check "!say answers with a voice note made by Zack"       "waitfor $T/carol.out '^msg\t#general\tbotty\tok\t.*voice-zack-.*\.wav \(\d+ KB\), saved as ' 10"
+else
+check "!say answers in words where Zack is not installed" "waitfor $T/carol.out '^msg\t#general\tbotty\tok\t.*Zack is not installed here' 10"
+fi
+check "nothing outside the scripts folder can be run"     "! grep -q 'ran \.\.' $T/bot.log"
 
 echo "== presence"
 check "--who shows who is online"                         "SAY eve --who -r general 2>/dev/null | grep -qx 'bob'"

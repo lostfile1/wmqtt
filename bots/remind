@@ -1,0 +1,15 @@
+#!/bin/sh
+# !remind 10m tea is ready      (s, m or h; at most a day)
+when=$1; shift
+text=$*
+case "$when" in
+	*[0-9]s) secs=${when%s} ;;
+	*[0-9]m) secs=$(( ${when%m} * 60 )) ;;
+	*[0-9]h) secs=$(( ${when%h} * 3600 )) ;;
+	*) echo "Use it like: !remind 10m tea is ready"; exit 0 ;;
+esac
+case "$secs" in *[!0-9]*|'') echo "Use it like: !remind 10m tea is ready"; exit 0;; esac
+[ "$secs" -le 86400 ] || { echo "At most a day ahead."; exit 0; }
+echo "@reply I'll remind you in $when."
+sleep "$secs"
+echo "@reply $WMQTT_NICK, reminder: ${text:-time is up}"

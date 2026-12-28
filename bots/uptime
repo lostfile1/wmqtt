@@ -1,0 +1,3 @@
+#!/bin/sh
+# !uptime   - how long the bot's machine has been up, and its load
+uptime

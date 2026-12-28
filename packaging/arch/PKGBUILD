@@ -1,7 +1,7 @@
 # Maintainer: lostfile1 <lostfile1@users.noreply.github.com>
 pkgbase=wmqtt
 pkgname=(wmqtt wmqtt-server)
-pkgver=0.6
+pkgver=0.7
 pkgrel=1
 pkgdesc="MQTT 5 chat for the Window Maker desktop"
 arch=(x86_64 aarch64)
@@ -23,13 +23,16 @@ check() {
 }
 
 package_wmqtt() {
-	pkgdesc="MQTT 5 chat for the Window Maker desktop: window client, terminal client and wmqtt-say"
+	pkgdesc="MQTT 5 chat for the Window Maker desktop: window client, terminal client, wmqtt-say and wmqtt-bot"
 	depends=(mosquitto openssl windowmaker libx11 ncurses)
 	optdepends=('libpulse: paplay for sound effects'
 		'pipewire: pw-play for sound effects'
 		'alsa-utils: aplay for sound effects'
 		'libnotify: desktop notifications'
-		'zack: speaking lines aloud (github.com/lostfile1/zack)')
+		'zack: speaking lines aloud and the voice bot (github.com/lostfile1/zack)'
+		'opus-tools: smaller voice notes'
+		'xdg-utils: opening links'
+		'curl: the RSS bot script')
 	cd "$pkgbase"
 	make install DESTDIR="$pkgdir" PREFIX=/usr
 	rm "$pkgdir"/usr/bin/wmqtt-{archive,signup,admin}

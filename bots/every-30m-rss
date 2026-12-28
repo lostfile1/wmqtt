@@ -1,0 +1,7 @@
+#!/bin/sh
+# Every 30 minutes: new items from the feeds added with !rss add
+WMQTT_BOT_STATE="$(dirname "$WMQTT_BOT_STATE")/rss"
+export WMQTT_BOT_STATE
+mkdir -p "$WMQTT_BOT_STATE"
+[ -s "$WMQTT_BOT_STATE/feeds" ] || exit 0
+exec "$(dirname "$0")/rss"

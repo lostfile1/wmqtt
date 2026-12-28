@@ -1,0 +1,13 @@
+#!/bin/sh
+# !say hello there   - answers with a voice note in the Zack (SAM style) voice
+# Needs Zack: https://github.com/lostfile1/zack   (VOICE=robot|elf|giant|default)
+text=$WMQTT_TEXT
+[ -n "$text" ] || { echo "Use it like: !say hello there"; exit 0; }
+if ! command -v zack >/dev/null 2>&1; then
+	echo "(Zack is not installed here, so in words:) $text"
+	exit 0
+fi
+out="$WMQTT_BOT_STATE/voice-zack-$(date +%s)-$$.wav"
+find "$WMQTT_BOT_STATE" -name 'voice-zack-*' -mmin +60 -delete 2>/dev/null
+zack --voice "${VOICE:-robot}" -o "$out" -- "$text" >/dev/null 2>&1 || zack --voice "${VOICE:-robot}" -o "$out" "$text" >/dev/null 2>&1
+if [ -s "$out" ]; then echo "@voice $out"; else echo "Zack could not say that."; fi

@@ -1,0 +1,3 @@
+#!/bin/sh
+# !time   - the bot's date and time (and UTC)
+echo "$(date '+%A %d %B %Y, %H:%M %Z')  ($(date -u '+%H:%M UTC'))"

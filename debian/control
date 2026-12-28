@@ -11,7 +11,8 @@ Rules-Requires-Root: no
 Package: wmqtt
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}
-Recommends: wmaker, pulseaudio-utils | pipewire-bin | alsa-utils, libnotify-bin
+Recommends: wmaker, pulseaudio-utils | pipewire-bin | alsa-utils, libnotify-bin, xdg-utils
+Suggests: opus-tools, curl
 Description: MQTT 5 chat for the Window Maker desktop
  WMQtt is a chat system built on MQTT 5: rooms, direct messages, files and
  presence, all through a Mosquitto broker. Messages are signed, rooms are
@@ -19,7 +20,8 @@ Description: MQTT 5 chat for the Window Maker desktop
  forward secret.
  .
  This package has the Window Maker client (wmqtt), a terminal client
- (wmqtt-term) and a command line tool for scripts and bots (wmqtt-say).
+ (wmqtt-term), a command line tool for scripts (wmqtt-say) and a bot made of
+ small scripts (wmqtt-bot), with example scripts.
 
 Package: wmqtt-server
 Architecture: any

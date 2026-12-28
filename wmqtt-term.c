@@ -15,6 +15,7 @@
 #define _GNU_SOURCE
 #define _XOPEN_SOURCE_EXTENDED 1
 #include "wmqtt-core.h"
+#include "wmqtt-media.h"
 
 #include <ctype.h>
 #include <locale.h>
@@ -150,6 +151,8 @@ static void colors(void)
 		init_pair((short)(C_NICK0 + i), nc[i], -1);
 }
 
+static Conv *recConv;	/* where the voice note being recorded goes */
+
 /* one display line: pieces of text with an attribute each */
 typedef struct {
 	wchar_t *text;
@@ -158,7 +161,7 @@ typedef struct {
 } Piece;
 
 #define MAXLINES 4000
-static struct { Piece p[10]; int np; } dl[MAXLINES];
+static struct { Piece p[32]; int np; } dl[MAXLINES];
 static int ndl;
 
 static void dlReset(void)
@@ -216,7 +219,7 @@ static void addWrapped(Piece *pieces, int np, int w)
 				if (sp > start)
 					end = sp + 1;
 			}
-			if (dl[ndl].np < 10) {
+			if (dl[ndl].np < 32) {
 				Piece *q = &dl[ndl].p[dl[ndl].np++];
 				q->text = calloc(end - start + 1, sizeof(wchar_t));
 				wcsncpy(q->text, t + start, end - start);
@@ -246,6 +249,55 @@ static void addWrapped(Piece *pieces, int np, int w)
 	ndl++;
 }
 
+/* *bold* _italic_ `code` and links, as pieces with their own attributes */
+static int isLink(const char *p)
+{
+	return !strncmp(p, "http://", 7) || !strncmp(p, "https://", 8);
+}
+
+static void richPieces(const char *s, Piece *p, int *np, int max)
+{
+	const char *q = s, *run = s;
+	char tmp[2000];
+	while (*q && *np < max - 2) {
+		const char *end = NULL;
+		attr_t at = 0;
+		short pair = 0;
+		int edge = q == s || strchr(" (['\"", q[-1]);
+		int link = 0;
+		if (edge && isLink(q)) {
+			end = q + strcspn(q, " \t<>\"");
+			while (end > q + 8 && strchr(".,;:!?)'", end[-1]))
+				end--;
+			at = A_UNDERLINE;
+			pair = C_MINE;
+			link = 1;
+		} else if (*q == '`' && (end = strchr(q + 1, '`')) && end > q + 1) {
+			at = A_BOLD;
+			pair = C_REACT;
+		} else if ((*q == '*' || *q == '_') && edge && q[1] && q[1] != ' ' && q[1] != *q) {
+			const char *e = strchr(q + 1, *q);
+			if (e && e[-1] != ' ' && (!e[1] || strchr(" .,;:!?)'\"", e[1]))) {
+				end = e;
+				at = *q == '*' ? A_BOLD : A_ITALIC;
+			}
+		}
+		if (!end) {
+			q++;
+			continue;
+		}
+		if (q > run) {
+			snprintf(tmp, sizeof tmp, "%.*s", (int)(q - run), run);
+			p[(*np)++] = (Piece){ wide(tmp), 0, 0 };
+		}
+		snprintf(tmp, sizeof tmp, "%.*s", link ? (int)(end - q) : (int)(end - q - 1), link ? q : q + 1);
+		p[(*np)++] = (Piece){ wide(tmp), at, pair };
+		q = link ? end : end + 1;
+		run = q;
+	}
+	p[(*np)++] = (Piece){ wide(run), 0, 0 };
+}
+
 static void layoutConv(Conv *c, int w)
 {
 	dlReset();
@@ -254,7 +306,7 @@ static void layoutConv(Conv *c, int w)
 	time_t now = time(NULL);
 	for (int i = c->n > 600 ? c->n - 600 : 0; i < c->n; i++) {
 		Msg *m = &c->m[i];
-		Piece p[8];
+		Piece p[32];
 		int np = 0;
 		char buf[600];
 		if (m->burnAt && m->burnAt <= now)
@@ -273,11 +325,14 @@ static void layoutConv(Conv *c, int w)
 		snprintf(buf, sizeof buf, "%s ", m->nick);
 		p[np++] = (Piece){ wide(buf), A_BOLD, (short)(m->mine ? C_MINE : C_NICK0 + (int)(h % 6)) };
 		if (m->trust)
-			p[np++] = (Piece){ wide(m->trust == TRUST_UNSIGNED ? "[not signed] " : m->trust == TRUST_CLASH ? "[name belongs to another key] " : "[clock far ahead] "), 0, C_WARN };
+			p[np++] = (Piece){ wide(m->trust == TRUST_UNSIGNED ? "[not signed] " : m->trust == TRUST_CLASH
+						 ? (wq_name_owner(m->nick) ? "[name registered to someone else] " : "[name belongs to another key] ")
+						 : "[clock far ahead] "), 0, C_WARN };
 		if (*m->ref) {
 			Msg *r = wq_msg(c, m->ref);
 			if (r && !r->deleted)
-				snprintf(buf, sizeof buf, "(re %s: %.40s%s) ", r->nick, r->text, strlen(r->text) > 40 ? "..." : "");
+				snprintf(buf, sizeof buf, "(re %s: %.*s%s) ", r->nick, (int)(r->poll ? strcspn(r->text, "|") : 40), r->text,
+					 !r->poll && strlen(r->text) > 40 ? "..." : "");
 			else
 				snprintf(buf, sizeof buf, "(re an earlier message) ");
 			p[np++] = (Piece){ wide(buf), A_DIM, 0 };
@@ -287,8 +342,35 @@ static void layoutConv(Conv *c, int w)
 			p[np++] = (Piece){ wide(buf), 0, C_WARN };
 		} else if (m->deleted)
 			p[np++] = (Piece){ wide("[message deleted]"), A_DIM, 0 };
-		else
-			p[np++] = (Piece){ wide(m->text), 0, 0 };
+		else if (m->poll) {	/* the question here, each option on a line of its own below */
+			char q[1500], *sv = NULL;
+			scopy(q, sizeof q, m->text);
+			char *part = strtok_r(q, "|", &sv);
+			p[np++] = (Piece){ wide("Poll: "), A_BOLD, 0 };
+			richPieces(part ? part : "", p, &np, 20);
+			addWrapped(p, np, w);
+			for (int o = 1; o <= m->poll && (part = strtok_r(NULL, "|", &sv)); o++) {
+				int cnt = 0, mine = 0;
+				for (int v = 0; v < m->nvotes; v++) {
+					cnt += m->votes[v].choice == o;
+					mine |= m->votes[v].choice == o && !strcmp(m->votes[v].uid, myUid);
+				}
+				while (*part == ' ')
+					part++;
+				snprintf(buf, sizeof buf, "      %s%d) %s  [%d]", mine ? "* " : "  ", o, part, cnt);
+				Piece op[1] = { { wide(buf), mine ? A_BOLD : 0, 0 } };
+				addWrapped(op, 1, w);
+			}
+			snprintf(buf, sizeof buf, "      /vote number");
+			Piece hint[1] = { { wide(buf), A_DIM, 0 } };
+			addWrapped(hint, 1, w);
+			continue;
+		} else if (m->file && wm_is_voice(m->file)) {
+			const char *sz = strchr(m->text, '(');
+			snprintf(buf, sizeof buf, "> voice note %.*s  (/play)", sz ? (int)strcspn(sz, ")") + 1 : 0, sz ? sz : "");
+			p[np++] = (Piece){ wide(buf), A_BOLD, C_MINE };
+		} else
+			richPieces(m->text, p, &np, 24);
 		buf[0] = 0;
 		if (m->edited && !m->deleted)
 			strcat(buf, " (edited)");
@@ -299,7 +381,12 @@ static void layoutConv(Conv *c, int w)
 			       !m->acked ? " sending" : m->nrecv ? " delivered" : " sent");
 		if (*buf)
 			p[np++] = (Piece){ wide(buf), A_DIM, 0 };
-		if (m->nreact && np < 8) {
+		int nrep = *m->mid && !*m->ref ? wq_replies(c, m->mid) : 0;
+		if (nrep && np < 28) {
+			snprintf(buf, sizeof buf, " [%d %s: /thread %s]", nrep, nrep == 1 ? "reply" : "replies", m->nick);
+			p[np++] = (Piece){ wide(buf), 0, C_REACT };
+		}
+		if (m->nreact && np < 30) {
 			char rb[300] = " [";
 			for (int a = 0; a < m->nreact; a++)
 				snprintf(rb + strlen(rb), sizeof rb - strlen(rb), "%s%s %s", a ? ", " : "", m->react[a].what, m->react[a].nick);
@@ -466,9 +553,42 @@ static void submit(void)
 		dirty = 1;
 		return;
 	}
+	if (!strcmp(line, "/record") || !strcmp(line, "/stop") || !strcmp(line, "/cancel") || !strcmp(line, "/play")) {
+		char err[300], path[700];
+		if (!strcmp(line, "/record")) {
+			if (!cur || (cur->isRoom && !cur->joined))
+				wq_sys(cur, "Open a joined room or a direct chat first.");
+			else if (wm_record_start(err, sizeof err)) {
+				recConv = cur;
+				wq_sys(cur, "Recording a voice note (up to %d s). /stop sends it, /cancel throws it away.", VOICE_MAX);
+			} else
+				wq_sys(cur, "%s", err);
+		} else if (!strcmp(line, "/stop")) {
+			if (!wm_record_stop(path, sizeof path, err, sizeof err))
+				wq_sys(cur, "%s", err);
+			else if (recConv)
+				wq_send_file(recConv, path);
+			recConv = NULL;
+		} else if (!strcmp(line, "/cancel")) {
+			wm_record_cancel();
+			recConv = NULL;
+			wq_sys(cur, "Recording thrown away.");
+		} else {
+			const char *f = NULL;
+			for (int i = cur ? cur->n - 1 : -1; i >= 0 && !f; i--)
+				if (cur->m[i].file && !cur->m[i].deleted && wm_is_voice(cur->m[i].file))
+					f = cur->m[i].file;
+			if (!f)
+				wq_sys(cur, "No voice note in this conversation.");
+			else if (!wm_play(f, err, sizeof err))
+				wq_sys(cur, "%s", err);
+		}
+		dirty = 1;
+		return;
+	}
 	if (line[0] == '/') {
 		if (!strcmp(line, "/help"))
-			wq_sys(cur, "In wmqtt-term also: /go name  /quit   Keys: Tab next conversation, PgUp/PgDn scroll");
+			wq_sys(cur, "In wmqtt-term also: /go name  /quit  /record  /stop  /cancel  /play   Keys: Tab next conversation, PgUp/PgDn scroll");
 		wq_command(cur, line);
 	} else if (cur)
 		wq_say(cur, line, 0);
@@ -558,7 +678,23 @@ int main(int argc, char **argv)
 {
 	setlocale(LC_ALL, "");
 	char nickArg[40] = "", spaceArg[40] = "", pass[128] = "", phrase[128] = "";
-	wq_init(NULL);
+	if (wq_storage_locked()) {	/* keys and history are protected by a local passphrase */
+		char lp[200];
+		if (getenv("WMQTT_LOCAL_PHRASE"))
+			scopy(lp, sizeof lp, getenv("WMQTT_LOCAL_PHRASE"));
+		else
+			ask("Local passphrase: ", lp, sizeof lp);
+		int ok = wq_storage_unlock(lp);
+		memset(lp, 0, sizeof lp);
+		if (!ok) {
+			fprintf(stderr, "wmqtt-term: wrong local passphrase\n");
+			return 1;
+		}
+	}
+	if (!wq_init(NULL)) {
+		fprintf(stderr, "wmqtt-term: cannot read your identity (~/GNUstep/Library/WMQtt/identity.key)\n");
+		return 1;
+	}
 	readDefaults();
 	for (int i = 1; i < argc; i++) {
 		const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
@@ -623,6 +759,13 @@ int main(int argc, char **argv)
 		struct pollfd pf[2] = { { 0, POLLIN, 0 }, { mosq ? mosquitto_socket(mosq) : -1, POLLIN, 0 } };
 		poll(pf, 2, 50);
 		wq_loop();
+		if (recConv && wm_recording() >= VOICE_MAX) {	/* long enough: send what there is */
+			char err[300], path[700];
+			if (wm_record_stop(path, sizeof path, err, sizeof err))
+				wq_send_file(recConv, path);
+			recConv = NULL;
+			dirty = 1;
+		}
 		wint_t ch;
 		int r;
 		while ((r = get_wch(&ch)) != ERR) {

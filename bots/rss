@@ -1,0 +1,33 @@
+#!/bin/sh
+# !rss add URL   !rss remove URL   !rss list   !rss   (new items from the feeds now)
+# every-30m-rss checks on its own.  Needs curl.
+feeds="$WMQTT_BOT_STATE/feeds"
+seen="$WMQTT_BOT_STATE/seen"
+touch "$feeds" "$seen"
+case "$1" in
+add)
+	case "$2" in http://*|https://*) ;; *) echo "Use it like: !rss add https://example.org/feed.xml"; exit 0;; esac
+	grep -qxF "$2" "$feeds" || echo "$2" >> "$feeds"
+	echo "Watching $2"; exit 0 ;;
+remove)
+	grep -vxF "$2" "$feeds" > "$feeds.new"; mv "$feeds.new" "$feeds"; echo "Stopped watching $2"; exit 0 ;;
+list)
+	if [ -s "$feeds" ]; then sed 's/^/  /' "$feeds"; else echo "No feeds yet: !rss add URL"; fi; exit 0 ;;
+esac
+command -v curl >/dev/null 2>&1 || { echo "curl is not installed"; exit 0; }
+new=0
+while read -r url; do
+	[ -n "$url" ] || continue
+	curl -fsL --max-time 20 "$url" 2>/dev/null |
+	tr '\n' ' ' | sed 's/<item[ >]/\n&/g; s/<entry[ >]/\n&/g' | tail -n +2 | head -20 |
+	while read -r item; do
+		title=$(printf '%s' "$item" | sed -n 's:.*<title[^>]*>\(<!\[CDATA\[\)\{0,1\}\([^<]*\).*:\2:p' | sed 's/]]>$//' | head -c 200)
+		link=$(printf '%s' "$item" | sed -n 's:.*<link>\([^<]*\)</link>.*:\1:p; s:.*<link[^>]*href="\([^"]*\)".*:\1:p' | head -1)
+		key="$link$title"
+		[ -n "$key" ] || continue
+		grep -qxF "$key" "$seen" && continue
+		echo "$key" >> "$seen"
+		echo "$title $link"
+	done
+done < "$feeds"
+tail -n 2000 "$seen" > "$seen.new" && mv "$seen.new" "$seen"

@@ -8,24 +8,30 @@ GUI_CFLAGS = $(shell pkg-config --cflags WINGs) $(MOSQ_CFLAGS)
 GUI_LIBS = $(shell pkg-config --libs WINGs) -lWMaker -lwraster -lX11
 CURSES_LIBS = $(shell pkg-config --libs ncursesw 2>/dev/null || echo -lncursesw)
 
-PROGRAMS = wmqtt wmqtt-term wmqtt-say wmqtt-archive wmqtt-signup wmqtt-admin
+PROGRAMS = wmqtt wmqtt-term wmqtt-say wmqtt-bot wmqtt-archive wmqtt-signup wmqtt-admin
 
 all: $(PROGRAMS)
 
 wmqtt-core.o: wmqtt-core.c wmqtt-core.h
 	$(CC) $(CFLAGS) $(MOSQ_CFLAGS) -c -o $@ wmqtt-core.c
 
+wmqtt-media.o: wmqtt-media.c wmqtt-media.h
+	$(CC) $(CFLAGS) -c -o $@ wmqtt-media.c
+
 # the Window Maker client
-wmqtt: wmqtt.c wmqtt-core.o wmqtt-core.h
-	$(CC) $(CFLAGS) $(GUI_CFLAGS) -DSOUNDDIR='"$(PREFIX)/share/wmqtt/sounds"' -o $@ wmqtt.c wmqtt-core.o $(GUI_LIBS) $(CORE_LIBS)
+wmqtt: wmqtt.c wmqtt-core.o wmqtt-media.o wmqtt-core.h wmqtt-media.h
+	$(CC) $(CFLAGS) $(GUI_CFLAGS) -DSOUNDDIR='"$(PREFIX)/share/wmqtt/sounds"' -o $@ wmqtt.c wmqtt-core.o wmqtt-media.o $(GUI_LIBS) $(CORE_LIBS)
 
 # the terminal client and the command line tool need no X11:
 #   make wmqtt-term wmqtt-say
-wmqtt-term: wmqtt-term.c wmqtt-core.o wmqtt-core.h
-	$(CC) $(CFLAGS) $(MOSQ_CFLAGS) -o $@ wmqtt-term.c wmqtt-core.o $(CURSES_LIBS) $(CORE_LIBS)
+wmqtt-term: wmqtt-term.c wmqtt-core.o wmqtt-media.o wmqtt-core.h wmqtt-media.h
+	$(CC) $(CFLAGS) $(MOSQ_CFLAGS) -o $@ wmqtt-term.c wmqtt-core.o wmqtt-media.o $(CURSES_LIBS) $(CORE_LIBS)
 
 wmqtt-say: wmqtt-say.c wmqtt-core.o wmqtt-core.h
 	$(CC) $(CFLAGS) $(MOSQ_CFLAGS) -o $@ wmqtt-say.c wmqtt-core.o $(CORE_LIBS)
+
+wmqtt-bot: wmqtt-bot.c wmqtt-core.o wmqtt-core.h
+	$(CC) $(CFLAGS) $(MOSQ_CFLAGS) -DBOTDIR='"$(PREFIX)/share/wmqtt/bots"' -o $@ wmqtt-bot.c wmqtt-core.o $(CORE_LIBS)
 
 # the services need only libmosquitto:
 #   make wmqtt-archive wmqtt-signup wmqtt-admin
@@ -46,6 +52,7 @@ install: all
 	install -Dm644 wmqtt.desktop $(DESTDIR)$(PREFIX)/share/applications/wmqtt.desktop
 	install -Dm644 wmqtt.xpm $(DESTDIR)$(PREFIX)/share/pixmaps/wmqtt.xpm
 	for s in sounds/*.wav; do install -Dm644 $$s $(DESTDIR)$(PREFIX)/share/wmqtt/$$s; done
+	for b in bots/*; do install -Dm755 $$b $(DESTDIR)$(PREFIX)/share/wmqtt/$$b; done
 
 # systemd units for the services (the Debian and Arch packages do this too)
 SYSTEMDDIR ?= $(PREFIX)/lib/systemd/system

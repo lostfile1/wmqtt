@@ -4,6 +4,9 @@ export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 %:
 	dh $@
 
+override_dh_auto_build:
+	$(MAKE) PREFIX=/usr
+
 override_dh_auto_install:
 	$(MAKE) install install-services DESTDIR=$(CURDIR)/debian/tmp PREFIX=/usr SYSTEMDDIR=/usr/lib/systemd/system
 

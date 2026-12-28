@@ -13,3 +13,4 @@ debian/*.substvars
 debian/tmp/
 debian/wmqtt/
 debian/wmqtt-server/
+wmqtt-bot

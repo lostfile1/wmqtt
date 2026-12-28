@@ -1,0 +1,13 @@
+#!/bin/sh
+# Every 10 minutes: warns once when a disk is fuller than DISK_LIMIT percent (default 90),
+# and again when it is back under.
+limit=${DISK_LIMIT:-90}
+df -P -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null | awk 'NR > 1 { sub("%", "", $5); print $6, $5 }' |
+while read -r mount used; do
+	flag="$WMQTT_BOT_STATE/full-$(echo "$mount" | tr '/' '_')"
+	if [ "$used" -ge "$limit" ] && [ ! -e "$flag" ]; then
+		echo "Disk warning on $(hostname): $mount is $used% full."; touch "$flag"
+	elif [ "$used" -lt "$limit" ] && [ -e "$flag" ]; then
+		echo "$mount on $(hostname) is back to $used%."; rm -f "$flag"
+	fi
+done
