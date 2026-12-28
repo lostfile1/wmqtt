@@ -10,7 +10,9 @@
 #define WMQTT_CORE_H
 
 #include <mosquitto.h>
+#ifndef MQTT_PROTOCOL_H		/* Mosquitto 2.0; from 2.1 mosquitto.h includes it */
 #include <mqtt_protocol.h>
+#endif
 #include <stddef.h>
 #include <time.h>
 

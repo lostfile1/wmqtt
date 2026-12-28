@@ -18,7 +18,9 @@
  *   The broker password is read from the environment: WMQTT_PASSWORD.
  */
 #include <mosquitto.h>
+#ifndef MQTT_PROTOCOL_H		/* Mosquitto 2.0; from 2.1 mosquitto.h includes it */
 #include <mqtt_protocol.h>
+#endif
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
