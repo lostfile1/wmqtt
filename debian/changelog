@@ -1,3 +1,14 @@
+wmqtt (0.8) unstable; urgency=medium
+
+  * Ignore and report people, timed bans and server moderators, flood
+    protection in clients and on the server, password change and account
+    deletion, emoji shortcodes, room stickers, profile pictures, read marks
+    shared between your computers, server presets with the demo server,
+    wmqtt-dock, wmqtt-status, a welcome bot, retention for the archive, TLS
+    and backup helpers, man pages and a Spanish translation.
+
+ -- lostfile1 <lostfile1@users.noreply.github.com>  Mon, 28 Dec 2026 12:00:00 -0500
+
 wmqtt (0.7) unstable; urgency=medium
 
   * Local passphrase for keys and history, text formatting and links, status

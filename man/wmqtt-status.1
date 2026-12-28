@@ -1,0 +1,59 @@
+.TH WMQTT-STATUS 1 "December 2026" "wmqtt 0.8" "WMQtt manual"
+.SH NAME
+wmqtt-status \- write a status page for a WMQtt server
+.SH SYNOPSIS
+.B wmqtt-status
+\fB\-o\fR \fIpage.html\fR [\fIconnection options\fR] [\fIoptions\fR]
+.SH DESCRIPTION
+.B wmqtt-status
+watches a space quietly and rewrites an HTML page with the broker state, the rooms, how busy they are and how many people are online, for a web server to serve.
+.SH OPTIONS
+.TP
+\fB\-h\fR \fIhost\fR
+Broker host (default localhost).
+.TP
+\fB\-p\fR \fIport\fR
+Broker port (default 1883).
+.TP
+\fB\-u\fR \fIuser\fR
+Broker account name.
+.TP
+\fB\-\-tls\fR
+Use TLS.
+.TP
+\fB\-\-cafile\fR \fIfile\fR
+CA certificate for a broker with a private certificate; implies \fB\-\-tls\fR.
+.TP
+\fB\-\-version\fR
+Print the version and exit.
+.TP
+\fB\-o\fR \fIfile\fR
+Page to write.
+.TP
+\fB\-s\fR \fIspace\fR
+Space to watch.
+.TP
+\fB\-\-title\fR \fItext\fR
+Page title.
+.TP
+\fB\-\-names\fR
+List nicknames of the people online.
+.TP
+\fB\-\-archive\fR \fIdir\fR
+Show archive sizes.
+.TP
+\fB\-\-every\fR \fIs\fR
+Rewrite interval.
+.SH ENVIRONMENT
+.TP
+.B WMQTT_PASSWORD
+Broker password.
+.TP
+.B WMQTT_PHRASE
+Passphrase of the space, which encrypts its rooms.
+.SH SEE ALSO
+\fBwmqtt\fR(1), \fBwmqtt-dock\fR(1), \fBwmqtt-term\fR(1), \fBwmqtt-say\fR(1), \fBwmqtt-bot\fR(1), \fBwmqtt-archive\fR(1), \fBwmqtt-signup\fR(1), \fBwmqtt-admin\fR(1)
+.PP
+https://github.com/lostfile1/wmqtt
+.SH AUTHOR
+lostfile1. MIT license.

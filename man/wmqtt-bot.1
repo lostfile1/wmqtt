@@ -1,0 +1,60 @@
+.TH WMQTT-BOT 1 "December 2026" "wmqtt 0.8" "WMQtt manual"
+.SH NAME
+wmqtt-bot \- run WMQtt chat bots from small scripts
+.SH SYNOPSIS
+.B wmqtt-bot
+\fB\-r\fR \fIroom\fR [\fB\-r\fR \fIroom\fR]... [\fIoptions\fR]
+.SH DESCRIPTION
+.B wmqtt-bot
+answers commands such as \fI!weather\fR by running the matching executable in its bots folder and saying what it prints. A line starting \fI@dm\fR goes to the asker privately. Output is paced to the send limit. The \fIon-arrival\fR script, if present, runs when someone appears in a room; WMQTT_FIRST is 1 the first time that person is seen, which the shipped welcome bot uses.
+.SH OPTIONS
+.TP
+\fB\-h\fR \fIhost\fR
+Broker host (default localhost).
+.TP
+\fB\-p\fR \fIport\fR
+Broker port (default 1883).
+.TP
+\fB\-u\fR \fIuser\fR
+Broker account name.
+.TP
+\fB\-\-tls\fR
+Use TLS.
+.TP
+\fB\-\-cafile\fR \fIfile\fR
+CA certificate for a broker with a private certificate; implies \fB\-\-tls\fR.
+.TP
+\fB\-\-version\fR
+Print the version and exit.
+.TP
+\fB\-\-bots\fR \fIfolder\fR
+Scripts to run.
+.TP
+\fB\-\-prefix\fR \fIc\fR
+What starts a command (default !).
+.TP
+\fB\-\-only\fR \fInick,nick\fR
+Who may use the bot.
+.TP
+\fB\-\-max\-lines\fR \fIn\fR
+Most lines one run may say (default 20).
+.SH ENVIRONMENT
+.TP
+.B WMQTT_PASSWORD
+Broker password.
+.TP
+.B WMQTT_PHRASE
+Passphrase of the space, which encrypts its rooms.
+.TP
+.B WMQTT_LOCAL_PHRASE
+Unlocks keys and history protected with a local passphrase.
+.SH FILES
+.TP
+.I /usr/share/wmqtt/bots/
+Example bots, including on-arrival.
+.SH SEE ALSO
+\fBwmqtt\fR(1), \fBwmqtt-dock\fR(1), \fBwmqtt-term\fR(1), \fBwmqtt-say\fR(1), \fBwmqtt-status\fR(1), \fBwmqtt-archive\fR(1), \fBwmqtt-signup\fR(1), \fBwmqtt-admin\fR(1)
+.PP
+https://github.com/lostfile1/wmqtt
+.SH AUTHOR
+lostfile1. MIT license.

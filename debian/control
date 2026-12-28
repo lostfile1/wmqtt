@@ -2,7 +2,7 @@ Source: wmqtt
 Section: net
 Priority: optional
 Maintainer: lostfile1 <lostfile1@users.noreply.github.com>
-Build-Depends: debhelper-compat (= 13), pkg-config, libmosquitto-dev, libssl-dev,
+Build-Depends: debhelper-compat (= 13), pkg-config, libmosquitto-dev, libssl-dev, gettext,
  libwings-dev, libwraster-dev, libwmaker-dev, libx11-dev, libncurses-dev
 Standards-Version: 4.6.2
 Homepage: https://github.com/lostfile1/wmqtt
@@ -19,9 +19,10 @@ Description: MQTT 5 chat for the Window Maker desktop
  encrypted with a passphrase or a key of their own, and direct messages are
  forward secret.
  .
- This package has the Window Maker client (wmqtt), a terminal client
- (wmqtt-term), a command line tool for scripts (wmqtt-say) and a bot made of
- small scripts (wmqtt-bot), with example scripts.
+ This package has the Window Maker client (wmqtt), a dockapp with unread
+ counts (wmqtt-dock), a terminal client (wmqtt-term), a command line tool for
+ scripts (wmqtt-say) and a bot made of small scripts (wmqtt-bot), with example
+ scripts including a welcome bot.
 
 Package: wmqtt-server
 Architecture: any
@@ -30,8 +31,10 @@ Recommends: mosquitto
 Description: services for running a WMQtt chat server
  Programs to run next to a Mosquitto broker for WMQtt: an archive that keeps
  history and files for people who were away (wmqtt-archive), a sign-up
- service that lets people create their own accounts (wmqtt-signup) and a
- tool for private, read-only and moderated rooms (wmqtt-admin).
+ service that lets people create and manage their own accounts and guards
+ against floods (wmqtt-signup), a tool for private, read-only and moderated
+ rooms, bans and moderators (wmqtt-admin), a status page (wmqtt-status), and
+ helpers for Let's Encrypt certificates and backups.
  .
  systemd units are included but not enabled: see
  /usr/share/doc/wmqtt-server/README.Debian.

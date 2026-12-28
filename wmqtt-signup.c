@@ -42,13 +42,16 @@ static const char *admin = "admin", *invite;
 static int ratePerMin = 10, setupMode, setupLeft = -1;
 
 typedef struct {
-	char id[20], user[40], reply[96];
+	char id[20], user[40], reply[96], what[32];
 	void *corr;
 	uint16_t clen;
 	time_t at;
 } Pending;
 static Pending pend[32];
-static time_t stamps[64];	/* recent sign-ups, for the rate limit */
+static time_t stamps[64];	/* recent sign-ups and account changes, for the rate limit */
+static const char *gHost = "localhost", *gCafile;
+static int gPort = 1883, gTls;
+static int guard = 1, guardLimit = 40, guardMinutes = 10;	/* flood guard: messages per 10 s, then a timed ban */
 static int stampAt;
 
 static void control(struct mosquitto *m, const char *json)
@@ -97,6 +100,36 @@ static void nameRole(struct mosquitto *m, const char *user, int give)
 	control(m, json);
 }
 
+static void vConnect(struct mosquitto *m, void *o, int rc, int flags, const mosquitto_property *props)
+{
+	(void)m; (void)flags; (void)props;
+	*(int *)o = rc == 0 ? 1 : 2;
+}
+
+/* 1 if user and password log in to the broker, 0 if refused, -1 if it cannot be reached */
+static int verifyLogin(const char *user, const char *pass)
+{
+	int res = 0;
+	struct mosquitto *v = mosquitto_new(NULL, true, &res);
+	mosquitto_int_option(v, MOSQ_OPT_PROTOCOL_VERSION, MQTT_PROTOCOL_V5);
+	if (gCafile)
+		mosquitto_tls_set(v, gCafile, NULL, NULL, NULL, NULL);
+	else if (gTls)
+		mosquitto_int_option(v, MOSQ_OPT_TLS_USE_OS_CERTS, 1);
+	mosquitto_username_pw_set(v, user, pass);
+	mosquitto_connect_v5_callback_set(v, vConnect);
+	if (mosquitto_connect_bind_v5(v, gHost, gPort, 10, NULL, NULL)) {
+		mosquitto_destroy(v);
+		return -1;
+	}
+	for (int i = 0; i < 50 && !res; i++)
+		if (mosquitto_loop(v, 100, 1))
+			break;
+	mosquitto_disconnect(v);
+	mosquitto_destroy(v);
+	return res == 1 ? 1 : res == 2 ? 0 : -1;
+}
+
 static int nameOk(const char *u)
 {
 	size_t n = strlen(u);
@@ -110,7 +143,7 @@ static int nameOk(const char *u)
 
 static void signup(struct mosquitto *m, const struct mosquitto_message *msg, const mosquitto_property *props)
 {
-	char user[40] = "", code[80] = "", *rt = NULL, *k, *v;
+	char user[40] = "", code[80] = "", op[16] = "", newpw[140] = "", *rt = NULL, *k, *v;
 	void *corr = NULL;
 	uint16_t clen = 0;
 	const mosquitto_property *it = props;
@@ -119,6 +152,10 @@ static void signup(struct mosquitto *m, const struct mosquitto_message *msg, con
 			snprintf(user, sizeof user, "%s", v);
 		else if (!strcmp(k, "invite"))
 			snprintf(code, sizeof code, "%s", v);
+		else if (!strcmp(k, "op"))
+			snprintf(op, sizeof op, "%s", v);
+		else if (!strcmp(k, "new"))
+			snprintf(newpw, sizeof newpw, "%s", v);
 		free(k);
 		free(v);
 	}
@@ -142,6 +179,28 @@ static void signup(struct mosquitto *m, const struct mosquitto_message *msg, con
 			slot = i;
 		}
 	const char *err = NULL;
+	int change = !strcmp(op, "password"), del = !strcmp(op, "delete");
+	if (*op && !change && !del && strcmp(op, "create"))
+		err = "error: unknown request";
+	else if ((change || del) && !nameOk(user))
+		err = "error: no such account";
+	else if ((change || del) && (msg->payloadlen < 1 || msg->payloadlen > 128))
+		err = "error: give the account's current password";
+	else if (change && (strlen(newpw) < 8 || strlen(newpw) > 128))
+		err = "error: passwords are 8 to 128 characters";
+	else if ((change || del) && (recent >= ratePerMin || slot < 0))
+		err = "error: too many requests right now, try again in a minute";
+	if (!err && (change || del)) {
+		char cur[140];
+		snprintf(cur, sizeof cur, "%.*s", msg->payloadlen, (char *)msg->payload);
+		stamps[stampAt++ % 64] = now;	/* wrong guesses count against the rate too */
+		int ok = verifyLogin(user, cur);
+		memset(cur, 0, sizeof cur);
+		if (ok != 1)
+			err = ok == 0 ? "error: wrong user name or password" : "error: the sign-up service cannot reach the broker";
+	}
+	if (err || change || del)
+		goto decided;
 	if (invite && strcmp(invite, code))
 		err = "error: wrong or missing invite code";
 	else if (!nameOk(user))
@@ -150,6 +209,7 @@ static void signup(struct mosquitto *m, const struct mosquitto_message *msg, con
 		err = "error: passwords are 8 to 128 characters";
 	else if (recent >= ratePerMin || slot < 0)
 		err = "error: too many sign-ups right now, try again in a minute";
+decided:
 	if (err) {
 		answer(m, rt, corr, clen, err);
 		printf("refused %s: %s\n", *user ? user : "(no name)", err + 7);
@@ -158,8 +218,10 @@ static void signup(struct mosquitto *m, const struct mosquitto_message *msg, con
 		free(corr);
 		return;
 	}
-	stamps[stampAt++ % 64] = now;
+	if (!change && !del)
+		stamps[stampAt++ % 64] = now;
 	Pending *p = &pend[slot];
+	snprintf(p->what, sizeof p->what, "%s", change ? "changed the password of" : del ? "deleted" : "created");
 	snprintf(p->id, sizeof p->id, "%lx%x", (long)now, (unsigned)rand());
 	snprintf(p->user, sizeof p->user, "%s", user);
 	snprintf(p->reply, sizeof p->reply, "%s", rt);
@@ -168,6 +230,19 @@ static void signup(struct mosquitto *m, const struct mosquitto_message *msg, con
 	p->at = now;
 	free(rt);
 	char pw[700], json[1200];
+	if (change || del) {
+		if (change) {
+			jsonEscape(pw, sizeof pw, newpw, strlen(newpw));
+			snprintf(json, sizeof json, "{\"commands\":[{\"command\":\"setClientPassword\",\"username\":\"%s\","
+				 "\"password\":\"%s\",\"correlationData\":\"%s\"}]}", user, pw, p->id);
+		} else	/* the account first, then its name role: Mosquitto 2.0 crashes deleting a role still in use */
+			snprintf(json, sizeof json, "{\"commands\":[{\"command\":\"deleteClient\",\"username\":\"%s\","
+				 "\"correlationData\":\"%s\"},{\"command\":\"deleteRole\",\"rolename\":\"wmqtt-name-%s\"}]}",
+				 user, p->id, user);
+		memset(newpw, 0, sizeof newpw);
+		control(m, json);
+		return;
+	}
 	nameRole(m, user, 0);	/* its own name, before the account exists */
 	jsonEscape(pw, sizeof pw, msg->payload, (size_t)msg->payloadlen);
 	snprintf(json, sizeof json,
@@ -180,6 +255,111 @@ static void signup(struct mosquitto *m, const struct mosquitto_message *msg, con
 }
 
 static void setupRest(struct mosquitto *m, const char *listing);
+static void unbanExpired(struct mosquitto *m, const char *json);
+
+/* ---- timed bans: the client's text description says "wmqtt-ban until=<time> reason=..." */
+
+static void ban(struct mosquitto *m, const char *user, long seconds, const char *reason)
+{
+	char json[700];
+	snprintf(json, sizeof json, "{\"commands\":[{\"command\":\"disableClient\",\"username\":\"%s\"},"
+		 "{\"command\":\"modifyClient\",\"username\":\"%s\",\"textdescription\":\"wmqtt-ban until=%ld reason=%s\"}]}",
+		 user, user, seconds ? (long)time(NULL) + seconds : 0L, reason);
+	control(m, json);
+	printf("banned %s for %ld minutes: %s\n", user, seconds / 60, reason);
+	fflush(stdout);
+}
+
+static void unbanExpired(struct mosquitto *m, const char *json)
+{
+	time_t now = time(NULL);
+	for (const char *u = strstr(json, "\"username\":\""); u; ) {
+		const char *next = strstr(u + 12, "\"username\":\"");
+		char user[40];
+		snprintf(user, sizeof user, "%.*s", (int)strcspn(u + 12, "\""), u + 12);
+		const char *d = strstr(u, "\"textdescription\":\"wmqtt-ban until=");
+		if (d && (!next || d < next) && nameOk(user)) {
+			long until = atol(d + 36);
+			if (until > 0 && until <= now) {
+				char cmd[400];
+				snprintf(cmd, sizeof cmd, "{\"commands\":[{\"command\":\"enableClient\",\"username\":\"%s\"},"
+					 "{\"command\":\"modifyClient\",\"username\":\"%s\",\"textdescription\":\"\"}]}", user, user);
+				control(m, cmd);
+				printf("ban ended for %s\n", user);
+				fflush(stdout);
+			}
+		}
+		u = next;
+	}
+}
+
+/* ---- flood guard: an identity sending more than guardLimit room messages in 10 seconds
+ * gets its account banned for guardMinutes, if the broker knows which account it is
+ * (the name binding, wmqtt/<space>/name/<account>) */
+
+static struct { char key[64]; char account[40]; } binds[1024];	/* "space/uid" -> account */
+static int nbinds;
+static struct { char key[64]; time_t start; int count; } rates[256];
+
+static void guardName(const char *topic, const struct mosquitto_message *msg)
+{
+	char space[40], account[40], uid[20];
+	if (sscanf(topic, "wmqtt/%39[^/]/name/%39s", space, account) != 2 || !nameOk(account))
+		return;
+	snprintf(uid, sizeof uid, "%.*s", msg->payloadlen < 17 ? msg->payloadlen : 16, (char *)msg->payload);
+	char key[64];
+	snprintf(key, sizeof key, "%s/%s", space, uid);
+	int k;
+	for (k = 0; k < nbinds && strcmp(binds[k].key, key); k++) ;
+	if (k == nbinds && nbinds < 1024)
+		nbinds++;
+	if (k < 1024) {
+		snprintf(binds[k].key, sizeof binds[0].key, "%s", key);
+		snprintf(binds[k].account, sizeof binds[0].account, "%s", account);
+	}
+}
+
+static void guardMessage(struct mosquitto *m, const char *topic, const mosquitto_property *props)
+{
+	char space[40], uid[20] = "", key[64], *k, *v;
+	if (sscanf(topic, "wmqtt/%39[^/]/", space) != 1)
+		return;
+	const mosquitto_property *it = props;
+	for (int first = 1; (it = mosquitto_property_read_string_pair(it, MQTT_PROP_USER_PROPERTY, &k, &v, !first)); first = 0) {
+		if (!strcmp(k, "uid"))
+			snprintf(uid, sizeof uid, "%s", v);
+		free(k);
+		free(v);
+	}
+	if (!*uid)
+		return;
+	snprintf(key, sizeof key, "%s/%s", space, uid);
+	time_t now = time(NULL);
+	int i, old = 0;
+	for (i = 0; i < 256 && strcmp(rates[i].key, key); i++)
+		if (rates[i].start < rates[old].start)
+			old = i;
+	if (i == 256) {
+		i = old;
+		snprintf(rates[i].key, sizeof rates[0].key, "%s", key);
+		rates[i].start = now;
+		rates[i].count = 0;
+	}
+	if (now - rates[i].start >= 10) {
+		rates[i].start = now;
+		rates[i].count = 0;
+	}
+	if (++rates[i].count != guardLimit + 1)
+		return;
+	for (int b = 0; b < nbinds; b++)
+		if (!strcmp(binds[b].key, key)) {
+			ban(m, binds[b].account, guardMinutes * 60L, "flooding");
+			return;
+		}
+	printf("flooding from %s in space %s, but no account is bound to that key\n", uid, space);
+	fflush(stdout);
+}
+
 
 /* the plugin answers every command; ours carry a correlation id */
 static void controlReply(struct mosquitto *m, const char *json)
@@ -198,6 +378,10 @@ static void controlReply(struct mosquitto *m, const char *json)
 		setupLeft--;
 		return;
 	}
+	if (strstr(json, "\"listClients\"")) {	/* the minute check for bans that have run out */
+		unbanExpired(m, json);
+		return;
+	}
 	for (int i = 0; i < 32; i++) {
 		Pending *p = &pend[i];
 		if (!p->at || !strstr(json, p->id))
@@ -208,7 +392,7 @@ static void controlReply(struct mosquitto *m, const char *json)
 		else
 			snprintf(text, sizeof text, "ok");
 		answer(m, p->reply, p->corr, p->clen, text);
-		printf("%s %s%s%s\n", e ? "failed " : "created", p->user, e ? ": " : "", why);
+		printf("%s%s %s%s%s\n", e ? "failed: " : "", p->what, p->user, e ? ": " : "", why);
 		fflush(stdout);
 		free(p->corr);
 		p->corr = NULL;
@@ -221,9 +405,16 @@ static void on_message(struct mosquitto *m, void *o, const struct mosquitto_mess
 	(void)o;
 	if (!strcmp(msg->topic, REQ_TOPIC))
 		signup(m, msg, props);
+	else if (!strncmp(msg->topic, "wmqtt/", 6) && strstr(msg->topic, "/name/"))
+		guardName(msg->topic, msg);
+	else if (!strncmp(msg->topic, "wmqtt/", 6))
+		guardMessage(m, msg->topic, props);
 	else if (!strcmp(msg->topic, CONTROL "/response")) {
 		char *json = malloc((size_t)msg->payloadlen + 1);
-		memcpy(json, msg->payload, (size_t)msg->payloadlen);
+		if (!json)
+			return;
+		if (msg->payloadlen)
+			memcpy(json, msg->payload, (size_t)msg->payloadlen);
 		json[msg->payloadlen] = 0;
 		controlReply(m, json);
 		free(json);
@@ -252,6 +443,10 @@ static void on_connect(struct mosquitto *m, void *o, int rc, int flags, const mo
 	mosquitto_subscribe_v5(m, NULL, CONTROL "/response", 1, 0, NULL);
 	if (!setupMode) {
 		mosquitto_subscribe_v5(m, NULL, REQ_TOPIC, 1, 0, NULL);
+		if (guard) {
+			mosquitto_subscribe_v5(m, NULL, "wmqtt/+/room/+/msg", 0, 0, NULL);
+			mosquitto_subscribe_v5(m, NULL, "wmqtt/+/name/+", 0, MQTT_SUB_OPT_SEND_RETAIN_ALWAYS, NULL);
+		}
 		printf("wmqtt-signup ready: %s registration, at most %d accounts a minute\n",
 		       invite ? "invite-only" : "open", ratePerMin);
 		fflush(stdout);
@@ -282,7 +477,7 @@ static void setupRest(struct mosquitto *m, const char *listing)
 		}
 		q = b + 1;
 	}
-	setupLeft += 9;
+	setupLeft += 11;
 	control(m, "{\"commands\":[{\"command\":\"createRole\",\"rolename\":\"" ROLE_CHAT "\",\"acls\":["
 		"{\"acltype\":\"publishClientSend\",\"topic\":\"wmqtt/#\",\"allow\":true},"
 		"{\"acltype\":\"subscribePattern\",\"topic\":\"wmqtt/#\",\"allow\":true}]}]}");
@@ -299,12 +494,22 @@ static void setupRest(struct mosquitto *m, const char *listing)
 		"\"topic\":\"wmqtt/+/name/#\",\"allow\":false,\"priority\":5}]}");
 	control(m, "{\"commands\":[{\"command\":\"addRoleACL\",\"rolename\":\"" ROLE_CHAT "\",\"acltype\":\"publishClientSend\","
 		"\"topic\":\"wmqtt/+/name/%u\",\"allow\":true,\"priority\":6}]}");
+	/* reports: only moderators (wmqtt-admin moderator) read them, also not through wildcards */
+	control(m, "{\"commands\":[{\"command\":\"addRoleACL\",\"rolename\":\"" ROLE_CHAT "\",\"acltype\":\"subscribePattern\","
+		"\"topic\":\"wmqtt/+/report\",\"allow\":false,\"priority\":5},"
+		"{\"command\":\"addRoleACL\",\"rolename\":\"" ROLE_CHAT "\",\"acltype\":\"publishClientReceive\","
+		"\"topic\":\"wmqtt/+/report\",\"allow\":false,\"priority\":5}]}");
 	control(m, "{\"commands\":[{\"command\":\"createRole\",\"rolename\":\"" ROLE_GUEST "\",\"acls\":["
 		"{\"acltype\":\"publishClientSend\",\"topic\":\"" REQ_TOPIC "\",\"allow\":true},"
 		"{\"acltype\":\"subscribePattern\",\"topic\":\"" REPLY_PREFIX "+\",\"allow\":true}]}]}");
 	control(m, "{\"commands\":[{\"command\":\"createRole\",\"rolename\":\"" ROLE_SERVICE "\",\"acls\":["
 		"{\"acltype\":\"subscribePattern\",\"topic\":\"" REQ_TOPIC "\",\"allow\":true},"
 		"{\"acltype\":\"publishClientSend\",\"topic\":\"" REPLY_PREFIX "#\",\"allow\":true}]}]}");
+	/* the flood guard watches room messages and name bindings (the service role exists by now) */
+	control(m, "{\"commands\":[{\"command\":\"addRoleACL\",\"rolename\":\"" ROLE_SERVICE "\",\"acltype\":\"subscribePattern\","
+		"\"topic\":\"wmqtt/+/room/+/msg\",\"allow\":true,\"priority\":6},"
+		"{\"command\":\"addRoleACL\",\"rolename\":\"" ROLE_SERVICE "\",\"acltype\":\"subscribePattern\","
+		"\"topic\":\"wmqtt/+/name/+\",\"allow\":true,\"priority\":6}]}");
 	control(m, "{\"commands\":[{\"command\":\"createGroup\",\"groupname\":\"" GROUP_GUEST "\",\"roles\":[{\"rolename\":\"" ROLE_GUEST "\"}]},"
 		"{\"command\":\"setAnonymousGroup\",\"groupname\":\"" GROUP_GUEST "\"}]}");
 	snprintf(json, sizeof json, "{\"commands\":[{\"command\":\"addClientRole\",\"username\":\"%s\",\"rolename\":\"" ROLE_SERVICE "\"}]}", admin);
@@ -331,12 +536,26 @@ int main(int argc, char **argv)
 			port = atoi(v), i++;
 		else if (!strcmp(a, "-u") && v)
 			admin = v, i++;
-		else {
+		else if (!strcmp(a, "--no-guard"))
+			guard = 0;
+		else if (!strcmp(a, "--guard-limit") && v)
+			guardLimit = atoi(v), i++;
+		else if (!strcmp(a, "--guard-minutes") && v)
+			guardMinutes = atoi(v), i++;
+		else if (!strcmp(a, "--version")) {
+			printf("wmqtt-signup 0.8\n");
+			return 0;
+		} else {
 			fprintf(stderr, "usage: wmqtt-signup [--setup] [-h host] [-p port] [-u admin] [--tls] [--cafile file] [--rate N]\n"
+				"                    [--no-guard] [--guard-limit N (per 10 s, default 40)] [--guard-minutes M (default 10)]\n"
 				"       environment: WMQTT_ADMIN_PASSWORD (required), WMQTT_INVITE (optional invite code)\n");
 			return 2;
 		}
 	}
+	gHost = host;
+	gPort = port;
+	gTls = tls;
+	gCafile = cafile;
 	invite = getenv("WMQTT_INVITE");
 	if (invite && !*invite)
 		invite = NULL;
@@ -361,8 +580,19 @@ int main(int argc, char **argv)
 		sleep(5);
 	}
 	if (!setupMode) {
-		mosquitto_loop_forever(m, -1, 1);
-		return 0;
+		time_t lastCheck = 0;
+		for (;;) {
+			int rc = mosquitto_loop(m, 1000, 1);
+			if (rc == MOSQ_ERR_NO_CONN || rc == MOSQ_ERR_CONN_LOST) {
+				sleep(5);
+				mosquitto_reconnect(m);
+				continue;
+			}
+			if (time(NULL) - lastCheck >= 60) {	/* bans that have run out */
+				lastCheck = time(NULL);
+				control(m, "{\"commands\":[{\"command\":\"listClients\",\"verbose\":true}]}");
+			}
+		}
 	}
 	for (int i = 0; i < 100 && setupLeft != 0; i++)
 		if (mosquitto_loop(m, 100, 1) && setupLeft == 1)

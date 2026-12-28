@@ -1,0 +1,9 @@
+[Unit]
+Description=Back up WMQtt accounts, archives and settings
+Documentation=https://github.com/lostfile1/wmqtt
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/wmqtt/backup.env
+ExecStart=@DATADIR@/wmqtt/tools/wmqtt-backup.sh ${WMQTT_BACKUP_DIR} ${WMQTT_BACKUP_KEEP}
+Environment=WMQTT_BACKUP_DIR=/var/backups/wmqtt WMQTT_BACKUP_KEEP=14

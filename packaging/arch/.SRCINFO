@@ -1,6 +1,6 @@
 pkgbase = wmqtt
 	pkgdesc = MQTT 5 chat for the Window Maker desktop
-	pkgver = 0.7
+	pkgver = 0.8
 	pkgrel = 1
 	url = https://github.com/lostfile1/wmqtt
 	arch = x86_64
@@ -13,11 +13,12 @@ pkgbase = wmqtt
 	makedepends = windowmaker
 	makedepends = libx11
 	makedepends = ncurses
-	source = wmqtt::git+https://github.com/lostfile1/wmqtt.git#tag=v0.7
+	makedepends = gettext
+	source = wmqtt::git+https://github.com/lostfile1/wmqtt.git#tag=v0.8
 	sha256sums = SKIP
 
 pkgname = wmqtt
-	pkgdesc = MQTT 5 chat for the Window Maker desktop: window client, terminal client, wmqtt-say and wmqtt-bot
+	pkgdesc = MQTT 5 chat for the Window Maker desktop: window client, dockapp, terminal client, wmqtt-say and wmqtt-bot
 	depends = mosquitto
 	depends = openssl
 	depends = windowmaker
@@ -33,5 +34,5 @@ pkgname = wmqtt
 	optdepends = curl: the RSS bot script
 
 pkgname = wmqtt-server
-	pkgdesc = Services for running a WMQtt chat server: archive, sign-up and room administration
+	pkgdesc = Services for running a WMQtt chat server: archive, sign-up, administration, status page, backups
 	depends = mosquitto

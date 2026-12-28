@@ -1,0 +1,25 @@
+[Unit]
+Description=WMQtt status page for space %i
+Documentation=https://github.com/lostfile1/wmqtt
+After=network-online.target mosquitto.service
+Wants=network-online.target
+
+[Service]
+# systemctl enable --now wmqtt-status@lobby
+# Settings in /etc/wmqtt/status.env (WMQTT_STATUS_ARGS, WMQTT_PASSWORD), for example
+#   WMQTT_STATUS_ARGS=-u status -o /var/www/html/wmqtt.html --title "My server" --archive /var/lib/wmqtt-archive/lobby
+EnvironmentFile=-/etc/wmqtt/status.env
+ExecStart=@BINDIR@/wmqtt-status -s %i --dir %S/wmqtt-status/%i $WMQTT_STATUS_ARGS
+StateDirectory=wmqtt-status/%i
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

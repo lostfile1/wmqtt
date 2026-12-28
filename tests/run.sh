@@ -37,6 +37,15 @@ done
 PLUGIN=$(ls /usr/lib/*/mosquitto_dynamic_security.so /usr/lib/mosquitto_dynamic_security.so /usr/local/lib/mosquitto_dynamic_security.so 2>/dev/null | head -1)
 [ -n "$PLUGIN" ] || { echo "the Mosquitto Dynamic Security plugin was not found"; exit 2; }
 
+echo "== programs"
+V=$(sed -n 's/.*WQ_VERSION "\(.*\)"/\1/p' "$BIN/wmqtt-core.h")
+for prog in wmqtt wmqtt-dock wmqtt-term wmqtt-say wmqtt-bot wmqtt-status wmqtt-archive wmqtt-signup wmqtt-admin; do
+	check "$prog --version says $V and has a man page" \
+		"[ \"\$($BIN/$prog --version 2>&1)\" = \"$prog $V\" ] && [ -f $BIN/man/$prog.1 ] && ! LC_ALL=C.UTF-8 groff -man -ww -z $BIN/man/$prog.1 2>&1 | grep -q ."
+done
+check "translations compile and cover every string" \
+	"for l in \$(cat $BIN/po/LINGUAS); do msgfmt -c -o /dev/null $BIN/po/\$l.po && ! msgfmt --statistics -o /dev/null $BIN/po/\$l.po 2>&1 | grep -q untranslated || exit 1; done"
+
 echo "== setting up a broker in $T"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout $T/ca.key -out $T/ca.crt -days 2 -subj "/CN=WMQtt test CA" 2>/dev/null
 openssl req -newkey rsa:2048 -nodes -keyout $T/srv.key -out $T/srv.csr -subj "/CN=localhost" 2>/dev/null
@@ -322,6 +331,58 @@ for i in 1 2 3 4; do SAY alice -r general "!remind 30s number $i" > /dev/null 2>
 check "one person cannot fill the bot's job slots"        "waitfor $T/carol.out '^msg\t#general\tbotty\tok\t.*alice, you already have 3 things running' 6"
 SAY bob -r general "!rss add https://example.org/feed" > /dev/null 2>&1
 check "only verified people change what the bot fetches"  "waitfor $T/carol.out '^msg\t#general\tbotty\tok\t.*Only verified people can change the feeds' 6"
+
+echo "== moderation"
+WMQTT_PASSWORD=pw-bridge-123 $BIN/wmqtt-say -p $P -u bridge --dir $T/id-ign -n ign -r general --cmd "/ignore bob" > /dev/null 2>&1
+WMQTT_PASSWORD=pw-bridge-123 stdbuf -oL $BIN/wmqtt-say -p $P -u bridge --dir $T/id-ign -n ign -r general --listen --raw --for 5 > $T/ign.out 2>&1 & PIDS+=($!)
+sleep 1.5
+SAY bob -r general "you should not see this" > /dev/null 2>&1
+SAY alice -r general "but you should see this" > /dev/null 2>&1
+check "ignoring someone hides their messages"            "waitfor $T/ign.out 'but you should see this' 5 && ! grep -q 'you should not see this' $T/ign.out"
+for i in $(seq 1 36); do echo "flood line $i"; done | mosquitto_pub -p $P -u eve -P pw-eve-123 -V mqttv5 -q 0 -t wmqtt/lobby/room/general/msg -l \
+	-D publish user-property uid aaaaaaaaaaaaaaaa -D publish user-property nick floody
+check "a flood is hidden from everyone's view"            "waitfor $T/carol.out '^sys.*Hiding messages from floody' 5 && ! grep -q 'flood line 35' $T/carol.out"
+seq 1 12 | sed 's/^/paced line /' | SAY alice -r general > /dev/null 2>&1
+check "lines from stdin are paced, and all arrive"        "waitfor $T/carol.out 'paced line 12$' 10 && [ \$(grep -c 'paced line' $T/carol.out) = 12 ]"
+$BIN/wmqtt-admin -p $P moderator gina > /dev/null 2>&1
+WMQTT_PASSWORD=pw-gina-123 stdbuf -oL $BIN/wmqtt-say -p $P -u gina --dir $T/id-gina -n gina -r general --listen --raw --for 6 > $T/gina.out 2>&1 & PIDS+=($!)
+sleep 1.5
+SAY alice -r general --cmd "/report bob spamming the room" > /dev/null 2>&1
+check "a report reaches the moderators"                   "waitfor $T/gina.out '^sys.*REPORT: alice reports bob .* spamming the room' 5"
+check "and nobody else"                                   "! grep -q 'REPORT' $T/carol.out $T/ign.out"
+sleep 4.5
+GUID=$(timeout 3 mosquitto_sub -p $P -u eve -P pw-eve-123 -V mqttv5 -t wmqtt/lobby/name/gina -C 1 2>/dev/null)
+for i in $(seq 1 45); do echo "guard line $i"; done | mosquitto_pub -p $P -u gina -P pw-gina-123 -V mqttv5 -q 0 -t wmqtt/lobby/room/general/msg -l \
+	-D publish user-property uid "$GUID" -D publish user-property nick gina
+check "the flood guard locks out a flooding account"      "waitfor $T/signup.log 'banned gina for 10 minutes: flooding' 5 && ! WMQTT_PASSWORD=pw-gina-123 $BIN/wmqtt-say -p $P -u gina --dir $T/id-gina2 -n gina2 -r general hello > /dev/null 2>&1"
+$BIN/wmqtt-admin -p $P unban gina > /dev/null 2>&1
+check "and an admin can let it back in"                   "WMQTT_PASSWORD=pw-gina-123 $BIN/wmqtt-say -p $P -u gina --dir $T/id-gina2 -n gina2 -r general 'back again' > /dev/null 2>&1"
+$BIN/wmqtt-admin -p $P ban dave 2s testing bans > /dev/null 2>&1
+check "a banned account cannot connect"                   "! SAY dave -r general 'am I in' > /dev/null 2>&1"
+check "bans are listed"                                   "$BIN/wmqtt-admin -p $P bans 2>/dev/null | grep -q '^dave .*testing bans'"
+sleep 3
+$BIN/wmqtt-admin -p $P unban-expired > /dev/null 2>&1	# or wmqtt-signup's minute check got there first
+check "a ban ends when its time is up"                    "SAY dave -r general 'back in' > /dev/null 2>&1"
+
+echo "== account self-service"
+check "a new account"                                     "signup temp1 first-pass-1 | grep -q 'account created'"
+check "its owner changes the password"                    "WMQTT_PASSWORD=first-pass-1 WMQTT_NEW_PASSWORD=second-pass-2 $BIN/wmqtt-say -p $P -u temp1 --change-password | grep -q 'password changed'"
+check "the old password no longer works"                  "! WMQTT_PASSWORD=first-pass-1 $BIN/wmqtt-say -p $P -u temp1 --dir $T/id-temp -n temp1 -r general hi > /dev/null 2>&1"
+check "a wrong password cannot change anything"           "! WMQTT_PASSWORD=wrong-guess-9 WMQTT_NEW_PASSWORD=evil-pass-99 $BIN/wmqtt-say -p $P -u temp1 --change-password > /dev/null 2>&1"
+check "its owner deletes it"                              "WMQTT_PASSWORD=second-pass-2 $BIN/wmqtt-say -p $P -u temp1 --delete-account | grep -q 'account deleted' && ! WMQTT_PASSWORD=second-pass-2 $BIN/wmqtt-say -p $P -u temp1 --dir $T/id-temp -n temp1 -r general hi > /dev/null 2>&1"
+
+echo "== emoji, stickers, pictures, read marks"
+SAY alice -r general "hello :wave: :tada:" > $T/emoji.out 2>&1
+check ":shortcodes: become emoji"                         "waitfor $T/carol.out 'hello 👋 🎉' 5"
+printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' | base64 -d > $T/dot.png
+SAY alice -r general --cmd "/sticker add party $T/dot.png" > /dev/null 2>&1
+check "a room sticker reaches the others"                 "waitfor $T/id-carol/Library/WMQtt/lobby/stickers/general-party.img . 5 || [ -s $T/id-carol/Library/WMQtt/lobby/stickers/general-party.img ]"
+SAY alice -r general --cmd "/avatar $T/dot.png" > /dev/null 2>&1
+check "a picture reaches the others"                      "sleep 1; ls $T/id-carol/Library/WMQtt/lobby/avatars/*.img > /dev/null 2>&1"
+for i in 1 2 3; do SAY bob -r readroom "before $i" > /dev/null 2>&1; done
+SAY alice -r readroom --history --cmd /read > /dev/null 2>&1
+SAY bob -r readroom "after alice read" > /dev/null 2>&1
+check "read marks follow you to your other computer"      "WMQTT_PASSWORD=pw-alice-123 $BIN/wmqtt-say -p $P -u alice --dir $T/id-alice2 -n alice -r readroom --history --cmd /unread 2>/dev/null | grep -q 'Unread: #readroom 1$'"
 
 echo "== presence"
 check "--who shows who is online"                         "SAY eve --who -r general 2>/dev/null | grep -qx 'bob'"

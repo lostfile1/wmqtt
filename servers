@@ -1,0 +1,5 @@
+# Servers offered in WMQtt's Connect window, one per line:
+#   name|host|port|tls (0 or 1)|space
+# The WMQtt demo server is built in. Add your own here (installed as
+# /usr/share/wmqtt/servers) or in ~/GNUstep/Library/WMQtt/servers.
+Mosquitto on this computer|localhost|1883|0|lobby

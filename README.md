@@ -12,7 +12,15 @@ reply to and react to messages, send files up to 100 MB, see pictures right in
 the conversation, and rooms can be private, read-only or moderated. The window
 client has sound effects and desktop notifications.
 
-0.7 adds a local passphrase for everything kept on disk, text formatting and
+0.8 is about running a server for other people: ignore and report, timed
+bans and server-wide moderators, flood protection on both ends, password
+change and account deletion, emoji shortcodes, room stickers, profile
+pictures, unread counts that follow you between computers, a status page,
+retention and backups, a Let's Encrypt helper, a welcome bot, server presets
+(the WMQtt demo server is built in), `wmqtt-dock`, man pages, and a Spanish
+translation of the window client.
+
+0.7 added a local passphrase for everything kept on disk, text formatting and
 clickable links, status texts, voice notes, polls, threads, a room directory,
 names the broker vouches for, locked-room keys that move forward every day,
 and `wmqtt-bot`, a chat bot made of small scripts (one of them answers in the
@@ -21,16 +29,25 @@ Zack voice).
 | Program | What it is |
 |---|---|
 | `wmqtt` | the Window Maker client |
+| `wmqtt-dock` | a 64x64 dockapp: unread counts per room, double-click opens `wmqtt` |
 | `wmqtt-term` | the same chat in a terminal, for servers and machines without X |
 | `wmqtt-say` | post from scripts and cron jobs, or listen and print |
 | `wmqtt-bot` | a bot: `!command` runs a script from a folder, timers run on their own |
 | `wmqtt-archive` | service: gives rooms a history |
 | `wmqtt-signup` | service: lets people register their own broker account |
-| `wmqtt-admin` | tool: private rooms, read-only rooms, members and moderators |
+| `wmqtt-admin` | tool: private rooms, read-only rooms, members, moderators and bans |
+| `wmqtt-status` | service: an HTML status page for a space |
+
+Each has a man page (`man wmqtt-signup`) and answers `--version`.
 
 Tested with Window Maker 0.96 and Mosquitto 2.0.18 over plain TCP and TLS,
 with and without broker accounts, and across two bridged brokers.
-`make test` runs 95 end-to-end checks, and GitHub Actions runs them on every push.
+`make test` runs 124 end-to-end checks, and GitHub Actions runs them on every push.
+
+**0.8 talks to 0.7.** 0.7 clients don't show stickers, pictures or read
+marks, and can't receive reports. On a server with accounts, run
+`wmqtt-signup --setup` again after upgrading: it adds the report topic, the
+flood guard's rights and the moderators role.
 
 **0.7 talks to 0.6**, with two exceptions: locked rooms (0.7 keys move forward
 every day, so lock rooms again once everyone has 0.7), and polls, which 0.6
@@ -49,7 +66,7 @@ history carry over.
 Debian / Ubuntu:
 
     sudo apt install build-essential pkg-config libwings-dev libwraster-dev \
-                     libwmaker-dev libmosquitto-dev libx11-dev libssl-dev libncurses-dev
+                     libwmaker-dev libmosquitto-dev libx11-dev libssl-dev libncurses-dev gettext
     make
     ./wmqtt            # or: sudo make install
 
@@ -63,10 +80,11 @@ Packages:
   clients) and `wmqtt-server` (archive, sign-up, admin and their systemd
   units). GitHub Actions builds them too: see the run's artifacts.
 - **Arch**: `packaging/arch/PKGBUILD` builds the same two packages from the
-  `v0.7` tag (`makepkg -si` in that folder).
+  `v0.8` tag (`makepkg -si` in that folder).
 - **systemd** without a package: `sudo make install install-services
-  PREFIX=/usr` installs `wmqtt-signup.service` and `wmqtt-archive@.service`
-  (see "Running the services" below).
+  PREFIX=/usr` installs `wmqtt-signup.service`, `wmqtt-archive@.service`,
+  `wmqtt-status@.service` and `wmqtt-backup.timer` (see "Running the
+  services" below).
 
 You need an MQTT 5 broker: Mosquitto 2 is what this is tested with. For a
 quick local one: `sudo apt install mosquitto` and connect to `localhost:1883`.
@@ -110,6 +128,12 @@ commands work in `wmqtt` and `wmqtt-term`:
     /poll question | option | option ...   ask (2 to 10 options)
     /vote n [nick]       vote in the last poll (or nick's); again to change your vote
     /thread [nick]       the last message's thread, from its start
+    /ignore nick         hide everything from someone (/unignore, /ignored)
+    /report nick why     send someone's recent lines to the server's moderators
+    /read  /unread       mark this conversation read; list what is unread everywhere
+    /emoji               the :shortcodes: you can type
+    /sticker add name file   a room sticker, shown for :name:   (/sticker remove name, /stickers)
+    /avatar file         your picture next to your name (/avatar with nothing removes it)
 
 Formatting works in every message: `*bold*`, `_italic_`, `` `code` ``, and
 links (`http://`, `https://`) are underlined. Double-click a link in the window
@@ -120,8 +144,65 @@ In the window client the Message menu has Reply, React, Edit, Delete, Remove,
 Show thread, Vote, Open last link and the voice note items; the Room menu has
 Lock, Invite, Change key, Key holders, Room directory and New poll; People has
 Verify someone; Status has Set status text; and Identity copies your identity
-to another computer and sets the local passphrase. Find in history is in the
-app menu.
+to another computer, sets the local passphrase and your picture. Connection
+changes your account password or deletes the account; People also ignores and
+reports; Room adds stickers. Find in history is in the app menu.
+
+### The demo server and other presets
+
+The Connect window starts with a list of servers. The WMQtt demo server
+(`whitenode45.ddns.net`, port 1883, space `lobby`) is built in; picking one
+fills in the fields, then Create account... and Connect work as usual. More
+presets come from `/usr/share/wmqtt/servers` and
+`~/GNUstep/Library/WMQtt/servers`, one per line:
+
+    My club|chat.example.org|8883|1|club        name|host|port|tls|space
+
+### Ignoring, reporting and floods
+
+`/ignore nick` (People > Ignore someone) hides that identity's messages,
+files and pictures everywhere, kept across restarts; the people list marks
+them "(ignored)". It goes by key, so a new nickname doesn't get around it.
+
+`/report nick why` sends the reason and that person's last lines in the
+conversation (up to three), signed and sealed with the space key, to the server's
+moderators (see `wmqtt-admin moderator`). Moderators see "REPORT:" lines and
+hear the warning sound. Only moderators can read reports: the broker
+enforces it.
+
+Every client sends at most two messages a second (bursts of eight), and hides
+anyone sending more than 30 messages in 10 seconds ("hidden: flooding").
+With accounts, `wmqtt-signup` also bans an account that floods anyway, for
+10 minutes by default.
+
+### Your account
+
+Connection > Change password... and Delete my account... (or
+`wmqtt-say -u name --change-password` and `--delete-account`) work on brokers
+running `wmqtt-signup`. Both ask for the current password. Deleting removes
+the broker account; your identity and history on your computers stay.
+
+### Emoji, stickers and pictures
+
+`:smile:`, `:+1:`, `:fire:` and about 70 more become emoji when you send;
+`/emoji` lists them. Anyone in a room can add a sticker (Room > Add a
+sticker...); then `:name:` in a message shows it as a picture. Identity > Set
+my picture... puts your picture next to your name. Pictures and stickers are
+small (scaled to 64 and 96 pixels, 48 KB at most), signed, and retained on the
+broker, so newcomers get them.
+
+### Unread counts that follow you
+
+Reading a conversation on one computer sends a read mark (retained, sealed
+so only your identity can read it); your other computers, `wmqtt-term` and
+`wmqtt-dock` lower their counts to match.
+
+### Translations
+
+The window client uses gettext; Spanish is included. Run it with
+`LANG=es_ES.UTF-8 wmqtt`. To add a language: `msginit -i po/wmqtt.pot -l fr
+-o po/fr.po`, translate, add `fr` to `po/LINGUAS`, `make install`. After
+changing strings, `make update-po`.
 
 Files arrive in `~/GNUstep/Library/WMQtt/<space>/files/`. They are signed and
 encrypted like messages, are never opened automatically, and a file from an
@@ -232,6 +313,11 @@ given `--claim-name`.
   the newest line crawls along its bottom. Drag it into the Dock or the Clip.
   Clicks pass through to Window Maker, so double-click still unhides and the
   right button still opens the icon menu.
+- **wmqtt-dock**: a separate dockapp for the Dock or Clip. It shows the
+  rooms and direct chats with something unread, busiest first, with a
+  connection light; double-click starts `wmqtt` (`-e` for another command),
+  right-click shows every joined room. It uses the window client's settings
+  and identity as a quiet computer of its own, so nobody sees it online.
 - **Close hides, it does not quit**: the session stays connected and the icon
   keeps counting. Quit from the app menu or the icon menu.
 - **Start hidden**: with this preference on, WMQtt starts as just its app
@@ -484,9 +570,22 @@ Run two or three for redundancy. Each records everything through its own
 subscription, and they share one subscription for requests. An archive keeps
 a persistent session, so after a restart it catches up.
 
+For a long-running server, `--keep-days N` forgets lines older than N days
+and `--keep-size MB` keeps each room under a size; the archive prunes every
+hour.
+
+## Status page: wmqtt-status
+
+    WMQTT_PASSWORD=... wmqtt-status -s lobby -u status -o /var/www/html/wmqtt.html --title "My server"
+
+rewrites a small HTML page every minute: connected or not, rooms, how busy
+they were today, how many people are online (`--names` lists them), and with
+`--archive DIR` the archive's size. It connects quietly and never shows up
+in anyone's people list.
+
 ## Running the services
 
-The packages (or `make install-services`) install two systemd units, not
+The packages (or `make install-services`) install the systemd units, not
 enabled. Settings go in files only root can read:
 
     sudo mkdir -p /etc/wmqtt
@@ -495,10 +594,31 @@ enabled. Settings go in files only root can read:
     sudo $EDITOR /etc/wmqtt/*.env                 # passwords and options
     sudo systemctl enable --now wmqtt-signup
     sudo systemctl enable --now wmqtt-archive@lobby   # one per space
+    sudo systemctl enable --now wmqtt-status@lobby    # settings in /etc/wmqtt/status.env
+    sudo systemctl enable --now wmqtt-backup.timer    # nightly, see below
 
 The units run with a throwaway user (`DynamicUser`) and a read-only system;
 the archive keeps its history in `/var/lib/wmqtt-archive/<space>`. For one
 space's own settings use `/etc/wmqtt/archive-<space>.env`.
+
+### Backups
+
+`wmqtt-backup.timer` runs `tools/wmqtt-backup.sh` every night: the accounts
+file (accounts, roles, bans), the archives, `/etc/wmqtt` and Mosquitto's
+settings go into `/var/backups/wmqtt/wmqtt-backup-<date>.tar.gz`, readable by
+root only, and backups older than 14 days are deleted
+(`WMQTT_BACKUP_DIR` and `WMQTT_BACKUP_KEEP` in `/etc/wmqtt/backup.env`).
+To restore, stop Mosquitto and the services, `tar -xzf FILE -C /`, start them.
+
+### TLS with Let's Encrypt
+
+    sudo /usr/share/wmqtt/tools/wmqtt-letsencrypt.sh chat.example.org you@example.org
+
+gets a certificate with certbot (port 80 must be reachable for a minute; add
+`--webroot DIR` if a web server already runs there), copies it where
+Mosquitto can read it, adds a TLS listener on 8883 and a renewal hook that
+reloads Mosquitto. Dynamic DNS names work. Clients then tick TLS and need no
+CA file.
 
 ## Accounts: wmqtt-signup
 
@@ -539,6 +659,11 @@ Connect. From a shell: `WMQTT_PASSWORD=... WMQTT_INVITE=... wmqtt-say --signup n
 The archive and any bridge need accounts too; sign them up the same way. To
 remove someone: `mosquitto_ctrl -u admin dynsec deleteClient name`.
 
+People change their own password and delete their own account through the
+same service. It also watches for floods: an account sending more than
+`--guard-limit` messages in 10 seconds (40) is banned for `--guard-minutes`
+(10), and it lifts timed bans when they run out. `--no-guard` turns that off.
+
 ## Room permissions: wmqtt-admin
 
 With accounts set up as above, the broker can enforce who may do what in each
@@ -552,6 +677,10 @@ room. Clients can't get around it.
     wmqtt-admin mod      lobby general carol   # carol may remove messages in #general
     wmqtt-admin public   lobby secret          # undo private   (open undoes announce)
     wmqtt-admin rooms                          # list rooms that have rules
+    wmqtt-admin ban      dave 12h spamming     # 30m, 12h, 7d; no time: until unbanned
+    wmqtt-admin bans                           # who is banned, until when, why
+    wmqtt-admin unban    dave
+    wmqtt-admin moderator carol                # carol gets /report messages for the server
 
 Non-members don't even see a private room's topic, and the archive never
 stores it. In a read-only room, ordinary members see "not allowed here" when

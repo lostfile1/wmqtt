@@ -1,0 +1,50 @@
+.TH WMQTT-ARCHIVE 1 "December 2026" "wmqtt 0.8" "WMQtt manual"
+.SH NAME
+wmqtt-archive \- keep WMQtt room history on the server
+.SH SYNOPSIS
+.B wmqtt-archive
+\fB\-s\fR \fIspace\fR [\fIconnection options\fR] [\fIoptions\fR]
+.SH DESCRIPTION
+.B wmqtt-archive
+stores every room message of a space and answers history requests, so people who were away can catch up. It never sees the plain text of sealed rooms.
+.SH OPTIONS
+.TP
+\fB\-h\fR \fIhost\fR
+Broker host (default localhost).
+.TP
+\fB\-p\fR \fIport\fR
+Broker port (default 1883).
+.TP
+\fB\-u\fR \fIuser\fR
+Broker account name.
+.TP
+\fB\-\-tls\fR
+Use TLS.
+.TP
+\fB\-\-cafile\fR \fIfile\fR
+CA certificate for a broker with a private certificate; implies \fB\-\-tls\fR.
+.TP
+\fB\-\-version\fR
+Print the version and exit.
+.TP
+\fB\-d\fR \fIdir\fR
+Where to keep the history.
+.TP
+\fB\-\-max\-file\fR \fIMB\fR
+Keep files up to this size (default 25).
+.TP
+\fB\-\-keep\-days\fR \fIN\fR
+Forget lines older than N days.
+.TP
+\fB\-\-keep\-size\fR \fIMB\fR
+Keep each room under this size.
+.SH ENVIRONMENT
+.TP
+.B WMQTT_PASSWORD
+Broker password.
+.SH SEE ALSO
+\fBwmqtt\fR(1), \fBwmqtt-dock\fR(1), \fBwmqtt-term\fR(1), \fBwmqtt-say\fR(1), \fBwmqtt-bot\fR(1), \fBwmqtt-status\fR(1), \fBwmqtt-signup\fR(1), \fBwmqtt-admin\fR(1)
+.PP
+https://github.com/lostfile1/wmqtt
+.SH AUTHOR
+lostfile1. MIT license.

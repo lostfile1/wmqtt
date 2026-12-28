@@ -678,6 +678,11 @@ int main(int argc, char **argv)
 {
 	setlocale(LC_ALL, "");
 	char nickArg[40] = "", spaceArg[40] = "", pass[128] = "", phrase[128] = "";
+	for (int i = 1; i < argc; i++)
+		if (!strcmp(argv[i], "--version")) {
+			printf("wmqtt-term %s\n", WQ_VERSION);
+			return 0;
+		}
 	if (wq_storage_locked()) {	/* keys and history are protected by a local passphrase */
 		char lp[200];
 		if (getenv("WMQTT_LOCAL_PHRASE"))

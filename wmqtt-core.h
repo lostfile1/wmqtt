@@ -16,7 +16,7 @@
 #include <stddef.h>
 #include <time.h>
 
-#define WQ_VERSION "0.7"
+#define WQ_VERSION "0.8"
 #define WQ_APPNAME "WMQtt"
 #define SESSION_EXPIRY (7 * 24 * 3600)	/* broker keeps a session a week */
 #define MSG_EXPIRY (24 * 3600)		/* queued chat lines older than a day are dropped */
@@ -74,6 +74,7 @@ typedef struct {
 	int isRoom, joined;
 	int denied;		/* the broker refused our subscription: a private room */
 	int lockEpoch;		/* announced key generation of a locked room (0: not locked) */
+	time_t readTs;		/* read up to here (shared between our computers) */
 	int keyEpoch;		/* newest generation of its key we hold (0: none) */
 	char topic[256];
 	char pin[400];
@@ -105,6 +106,8 @@ typedef struct {
 	char note[100];		/* status text: "at lunch" */
 	char rooms[400];	/* public rooms they are in, comma separated (if they share it) */
 	char account[64];	/* broker account bound to this key, where the broker enforces names */
+	int ignored;		/* we hide everything from them */
+	int flooding;		/* hidden for now: too many messages too fast */
 } Peer;
 
 /* told to the client; any may be NULL */
@@ -117,7 +120,8 @@ typedef struct {
 	void (*typing)(Conv *c);
 	void (*joined)(Peer *p);	/* someone came online (live, not at subscribe) */
 	void (*left)(Peer *p);		/* someone went offline (live) */
-	void (*event)(Conv *c, const char *what);	/* "file" arrived, "warning" (a key changed), "key" (got a room key) */
+	void (*event)(Conv *c, const char *what);	/* "file" arrived, "warning" (a key changed), "key" (got a room key),
+						 * "report" (moderators: someone reported a message), "sticker", "avatar" */
 } WqHooks;
 
 extern WqHooks wq_hooks;
@@ -224,6 +228,30 @@ const char *wq_name_owner(const char *nick);
 
 /* safety code to compare with someone in person; NULL if their key is unknown */
 const char *wq_safety_code(Peer *p);
+
+/* ignoring people: everything from them is hidden, here and on our other computers' lists */
+int wq_ignore(const char *nick, int on);
+
+/* reporting someone to the space's moderators (only they can read reports) */
+int wq_report(Conv *c, const char *nick, const char *reason);
+extern int wq_is_moderator;	/* the broker lets us read reports */
+
+/* :wave: and friends become emoji; out gets the converted text */
+void wq_emojify(const char *in, char *out, size_t n);
+const char *wq_emoji_list(void);
+
+/* stickers of a room (":name:" in a message) and profile pictures, as files on disk */
+const char *wq_sticker_path(const char *room, const char *name);	/* NULL if none */
+int wq_set_sticker(Conv *c, const char *name, const char *path);	/* NULL path removes it */
+const char *wq_avatar_path(const char *uid);				/* NULL if none */
+int wq_set_avatar(const char *path);					/* NULL removes ours; 48 KB at most */
+
+/* sending pace: milliseconds until the next message may go (wmqtt-say waits this long) */
+int wq_rate_wait(void);
+
+/* account self-service through wmqtt-signup: op "create", "password" or "delete" */
+int wq_account(const char *op, const char *host, int port, int tls, const char *cafile, const char *user, const char *pass,
+	       const char *newpass, const char *invite, char *out, size_t n);
 
 /* asks a broker's wmqtt-signup service for an account; text answer in out */
 int wq_signup(const char *host, int port, int tls, const char *cafile, const char *user, const char *pass,

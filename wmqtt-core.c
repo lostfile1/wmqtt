@@ -50,7 +50,7 @@
 
 #define SEQ_WILL 2000000000L	/* the Last Will sorts after every live presence of its connection */
 
-enum { SUB_PRESENCE = 1, SUB_META, SUB_TYPING, SUB_INBOX, SUB_ROOMMSG, SUB_PIN, SUB_MOD, SUB_LOCK, SUB_NAME, SUB_PROFILE };
+enum { SUB_PRESENCE = 1, SUB_META, SUB_TYPING, SUB_INBOX, SUB_ROOMMSG, SUB_PIN, SUB_MOD, SUB_LOCK, SUB_NAME, SUB_PROFILE, SUB_REPORT, SUB_STICKER, SUB_AVATAR, SUB_READ };
 
 WqHooks wq_hooks;
 void (*wq_log)(struct mosquitto *, void *, int, const char *);
@@ -91,6 +91,12 @@ static long now_(void)
 	return (long)time(NULL) + clockOffset;
 }
 static int nSubMids;
+static unsigned char readKey[32];
+static int reportSubMid;
+static void pubRead(Conv *c);
+static void countUnread(Conv *c);
+static int isIgnored(const char *uid);
+static int flooding(const char *uid, const char *nick, Conv *c);
 static int spaceSubMid, noAccess, refusalsNoted;	/* the broker refuses this account the whole space */
 
 /* ------------------------------------------------------------------ helpers */
@@ -603,6 +609,13 @@ int wq_init(const char *keyfile)
 	if (kb) {
 		memset(kb, 0, got);
 		free(kb);
+	}
+	{	/* read markers are sealed with a key only this identity can make */
+		unsigned char in[11 + 64];
+		memcpy(in, "wmqtt-read1", 11);
+		memcpy(in + 11, raw, 64);
+		SHA256(in, sizeof in, readKey);
+		memset(in, 0, sizeof in);
 	}
 	signKey = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, NULL, raw, 32);
 	dhKey = EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, NULL, raw + 32, 32);
@@ -1633,6 +1646,8 @@ void wq_seen(Conv *c)
 		c->unread = 0;
 		lists();
 	}
+	if (c)
+		pubRead(c);	/* our other computers stop counting it unread too */
 }
 
 static Msg *addMsg(Conv *c, const char *uid, const char *nick, const char *text, int mine, int sys, time_t burnAt,
@@ -1768,17 +1783,17 @@ static int sub(const char *filter, int qos, int opts, int id)
 
 static void subRoom(Conv *c, int on)
 {
-	static const char *leaf[] = { "msg", "pin", "typing/+", "mod", "lock" };
-	static const int ids[] = { SUB_ROOMMSG, SUB_PIN, SUB_TYPING, SUB_MOD, SUB_LOCK };
+	static const char *leaf[] = { "msg", "pin", "typing/+", "mod", "lock", "sticker/+" };
+	static const int ids[] = { SUB_ROOMMSG, SUB_PIN, SUB_TYPING, SUB_MOD, SUB_LOCK, SUB_STICKER };
 	char t[200];
-	for (int i = 0; i < 5; i++) {
+	for (int i = 0; i < 6; i++) {
 		snprintf(t, sizeof t, "%s/room/%s/%s", base, c->name, leaf[i]);
 		if (!on) {
 			mosquitto_unsubscribe_v5(mosq, NULL, t, NULL);
 			continue;
 		}
 		/* No Local: the broker does not echo our own lines back to us */
-		int opts = i == 1 || i == 4 ? MQTT_SUB_OPT_SEND_RETAIN_ALWAYS : MQTT_SUB_OPT_NO_LOCAL | MQTT_SUB_OPT_SEND_RETAIN_NEVER;
+		int opts = i == 1 || i == 4 || i == 5 ? MQTT_SUB_OPT_SEND_RETAIN_ALWAYS : MQTT_SUB_OPT_NO_LOCAL | MQTT_SUB_OPT_SEND_RETAIN_NEVER;
 		int mid = sub(t, i == 2 ? 0 : 1, opts, ids[i]);
 		if (i == 0) {	/* remember it: a refusal means the room is private */
 			subMids[nSubMids % 64].mid = mid;
@@ -1802,6 +1817,13 @@ static void subscribeAll(void)
 	sub(t, 1, MQTT_SUB_OPT_SEND_RETAIN_ALWAYS, SUB_NAME);
 	snprintf(t, sizeof t, "%s/profile/+", base);
 	sub(t, 1, MQTT_SUB_OPT_SEND_RETAIN_ALWAYS, SUB_PROFILE);
+	snprintf(t, sizeof t, "%s/avatar/+", base);
+	sub(t, 1, MQTT_SUB_OPT_SEND_RETAIN_ALWAYS, SUB_AVATAR);
+	snprintf(t, sizeof t, "%s/read/%s/+", base, myUid);
+	sub(t, 1, MQTT_SUB_OPT_SEND_RETAIN_ALWAYS, SUB_READ);
+	snprintf(t, sizeof t, "%s/report", base);	/* only moderators are allowed this one */
+	wq_is_moderator = 0;
+	reportSubMid = sub(t, 1, MQTT_SUB_OPT_SEND_RETAIN_NEVER, SUB_REPORT);
 	for (int i = 0; i < nconvs; i++)
 		if (convs[i]->isRoom && convs[i]->joined)
 			subRoom(convs[i], 1);
@@ -2312,6 +2334,10 @@ static void chatArrived(Conv *c, const struct mosquitto_message *msg, const mosq
 {
 	char extra[3000];
 	int stale;
+	if (isIgnored(h->uid))
+		return;		/* nothing from them, not even their changes */
+	if (live && strcmp(h->uid, myUid) && !*h->fid && flooding(h->uid, *h->nick ? h->nick : "someone", c))
+		return;
 	msgExtra(h, extra, sizeof extra);
 	int trust = checkSender(h, h->mid, ctx, extra, msg->payload, msg->payloadlen, &stale);
 	if (live && stale) {	/* signed long ago, delivered now: a replay */
@@ -2487,6 +2513,498 @@ static void onPresence(const struct mosquitto_message *msg, const Hdr *h, const 
 	if (c)
 		scopy(c->name, sizeof c->name, p->nick);
 	lists();
+}
+
+/* ---------------------------------------------------------------- ignoring */
+
+static char ignoredList[64][20];
+static int nignored;
+
+static void ignorePath(char *p, size_t n)
+{
+	spaceDir(p, n);
+	strncat(p, "/ignored", n - strlen(p) - 1);
+}
+
+static void ignoreLoad(void)
+{
+	char path[600];
+	size_t len = 0;
+	nignored = 0;
+	ignorePath(path, sizeof path);
+	unsigned char *b = loadFile(path, &len, NULL);
+	char *sv = NULL;
+	for (char *l = b ? strtok_r((char *)b, "\n", &sv) : NULL; l && nignored < 64; l = strtok_r(NULL, "\n", &sv))
+		if (strlen(l) == 16)
+			scopy(ignoredList[nignored++], sizeof ignoredList[0], l);
+	free(b);
+}
+
+static void ignoreSave(void)
+{
+	char path[600], buf[64 * 18 + 1] = "";
+	for (int i = 0; i < nignored; i++)
+		snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "%s\n", ignoredList[i]);
+	ignorePath(path, sizeof path);
+	saveFile(path, buf, strlen(buf));
+}
+
+static int isIgnored(const char *uid)
+{
+	for (int i = 0; i < nignored; i++)
+		if (!strcmp(ignoredList[i], uid))
+			return 1;
+	return 0;
+}
+
+int wq_ignore(const char *nick, int on)
+{
+	Peer *p = wq_peer_nick(nick);
+	if (!p) {
+		wq_sys(cur, "Nobody called %s has been seen.", nick);
+		return 0;
+	}
+	int k;
+	for (k = 0; k < nignored && strcmp(ignoredList[k], p->uid); k++) ;
+	if (on && k == nignored && nignored < 64)
+		scopy(ignoredList[nignored++], sizeof ignoredList[0], p->uid);
+	else if (!on && k < nignored)
+		memmove(ignoredList[k], ignoredList[k + 1], sizeof ignoredList[0] * (size_t)(--nignored - k));
+	p->ignored = on;
+	ignoreSave();
+	wq_sys(cur, on ? "Ignoring %s: you will not see their messages. /unignore %s undoes it." : "No longer ignoring %s.%s",
+	       p->nick, on ? p->nick : "");
+	lists();
+	return 1;
+}
+
+/* ------------------------------------------------------- flood protection */
+
+/* sending: 2 a second, bursts of 8 (wmqtt-bot paces itself under this) */
+static double rateTokens = 8;
+static struct timeval rateLast;
+
+static void rateRefill(void)
+{
+	struct timeval now;
+	gettimeofday(&now, NULL);
+	if (rateLast.tv_sec) {
+		double dt = (double)(now.tv_sec - rateLast.tv_sec) + (double)(now.tv_usec - rateLast.tv_usec) / 1e6;
+		rateTokens += dt * 2.0;
+		if (rateTokens > 8)
+			rateTokens = 8;
+	}
+	rateLast = now;
+}
+
+int wq_rate_wait(void)
+{
+	rateRefill();
+	return rateTokens >= 0.999 ? 0 : (int)((1 - rateTokens) / 2.0 * 1000) + 2;
+}
+
+/* arriving: someone sending more than 30 in 10 seconds is hidden until they calm down */
+#define FLOOD_COUNT 30
+#define FLOOD_WINDOW 10
+static struct { char uid[20]; time_t start; int count; } floods[64];
+
+static int flooding(const char *uid, const char *nick, Conv *c)
+{
+	time_t now = time(NULL);
+	int k, old = 0;
+	for (k = 0; k < 64 && strcmp(floods[k].uid, uid); k++)
+		if (floods[k].start < floods[old].start)
+			old = k;
+	if (k == 64) {
+		k = old;
+		scopy(floods[k].uid, sizeof floods[0].uid, uid);
+		floods[k].start = now;
+		floods[k].count = 0;
+	}
+	if (now - floods[k].start >= FLOOD_WINDOW) {
+		floods[k].start = now;
+		floods[k].count = 0;
+		Peer *p = wq_peer(uid);
+		if (p && p->flooding) {
+			p->flooding = 0;
+			lists();
+		}
+	}
+	if (++floods[k].count <= FLOOD_COUNT)
+		return 0;
+	Peer *p = wq_peer(uid);
+	if (floods[k].count == FLOOD_COUNT + 1) {
+		wq_sys(c, "Hiding messages from %s for a moment: more than %d in %d seconds.", nick, FLOOD_COUNT, FLOOD_WINDOW);
+		if (p) {
+			p->flooding = 1;
+			lists();
+		}
+	}
+	return 1;
+}
+
+/* ---------------------------------------------------------------- reports */
+
+int wq_is_moderator;
+
+int wq_report(Conv *c, const char *nick, const char *reason)
+{
+	char text[2000], t[200];
+	Peer *p = wq_peer_nick(nick);
+	if (!p || !c) {
+		wq_sys(c, "Nobody called %s has been seen.", nick);
+		return 0;
+	}
+	snprintf(text, sizeof text, "%s reports %s (%s) in %s%s: %s", myNick, p->nick, p->uid, c->isRoom ? "#" : "@", c->name,
+		 reason && *reason ? reason : "(no reason given)");
+	int shown = 0;
+	for (int i = c->n - 1; i >= 0 && shown < 3; i--)	/* what they said last, as evidence */
+		if (!strcmp(c->m[i].uid, p->uid) && !c->m[i].sys && !c->m[i].deleted) {
+			snprintf(text + strlen(text), sizeof text - strlen(text), " | said: \"%.200s\"", c->m[i].text);
+			shown++;
+		}
+	unsigned char *ct = NULL;
+	int len = (int)strlen(text);
+	if (haveSpaceKey)
+		ct = seal(spaceKey, "report", text, len, &len);
+	mosquitto_property *pr = idProps("report");
+	if (ct)
+		mosquitto_property_add_string(&pr, MQTT_PROP_CONTENT_TYPE, CT_SPACE);
+	else
+		textProps(&pr);
+	mosquitto_property_add_string_pair(&pr, MQTT_PROP_USER_PROPERTY, "about", p->uid);
+	signProps(&pr, "report", "report", NULL, NULL, p->uid, ct ? (void *)ct : text, len);
+	mosquitto_property_add_int32(&pr, MQTT_PROP_MESSAGE_EXPIRY_INTERVAL, 7 * 86400);
+	snprintf(t, sizeof t, "%s/report", base);
+	int rc = pubn(t, ct ? (void *)ct : text, len, 1, 0, pr, NULL, 0);
+	free(ct);
+	wq_sys(c, rc ? "Could not send the report." : "Reported %s to the moderators of this space.", p->nick);
+	return rc == 0;
+}
+
+static void onReport(const struct mosquitto_message *msg, const Hdr *h, const mosquitto_property *props)
+{
+	int stale;
+	char about[20] = "";
+	const mosquitto_property *it = props;
+	char *k, *v;
+	for (int first = 1; (it = mosquitto_property_read_string_pair(it, MQTT_PROP_USER_PROPERTY, &k, &v, !first)); first = 0) {
+		if (!strcmp(k, "about"))
+			level(about, sizeof about, v, 0);
+		free(k);
+		free(v);
+	}
+	if (checkSender(h, "report", "report", about, msg->payload, msg->payloadlen, &stale) == TRUST_UNSIGNED)
+		return;
+	char *text = openText(msg, props, "report", h);
+	wq_sys(cur, "REPORT: %s", text);
+	free(text);
+	if (wq_hooks.event)
+		wq_hooks.event(cur, "report");
+}
+
+/* ------------------------------------------------------------------- emoji */
+
+static const struct { const char *code, *e; } emoji[] = {
+	{ "smile", "\xf0\x9f\x98\x84" }, { "grin", "\xf0\x9f\x98\x81" }, { "joy", "\xf0\x9f\x98\x82" }, { "wink", "\xf0\x9f\x98\x89" },
+	{ "blush", "\xf0\x9f\x98\x8a" }, { "heart_eyes", "\xf0\x9f\x98\x8d" }, { "cool", "\xf0\x9f\x98\x8e" }, { "thinking", "\xf0\x9f\xa4\x94" },
+	{ "neutral", "\xf0\x9f\x98\x90" }, { "sad", "\xf0\x9f\x98\xa2" }, { "cry", "\xf0\x9f\x98\xad" }, { "angry", "\xf0\x9f\x98\xa0" },
+	{ "scream", "\xf0\x9f\x98\xb1" }, { "sleep", "\xf0\x9f\x98\xb4" }, { "nerd", "\xf0\x9f\xa4\x93" }, { "shrug", "\xf0\x9f\xa4\xb7" },
+	{ "wave", "\xf0\x9f\x91\x8b" }, { "thumbsup", "\xf0\x9f\x91\x8d" }, { "+1", "\xf0\x9f\x91\x8d" }, { "thumbsdown", "\xf0\x9f\x91\x8e" },
+	{ "-1", "\xf0\x9f\x91\x8e" }, { "clap", "\xf0\x9f\x91\x8f" }, { "pray", "\xf0\x9f\x99\x8f" }, { "ok", "\xf0\x9f\x91\x8c" },
+	{ "muscle", "\xf0\x9f\x92\xaa" }, { "eyes", "\xf0\x9f\x91\x80" }, { "heart", "\xe2\x9d\xa4\xef\xb8\x8f" }, { "broken_heart", "\xf0\x9f\x92\x94" },
+	{ "fire", "\xf0\x9f\x94\xa5" }, { "star", "\xe2\xad\x90" }, { "sparkles", "\xe2\x9c\xa8" }, { "zap", "\xe2\x9a\xa1" },
+	{ "boom", "\xf0\x9f\x92\xa5" }, { "100", "\xf0\x9f\x92\xaf" }, { "tada", "\xf0\x9f\x8e\x89" }, { "rocket", "\xf0\x9f\x9a\x80" },
+	{ "check", "\xe2\x9c\x85" }, { "x", "\xe2\x9d\x8c" }, { "warning", "\xe2\x9a\xa0\xef\xb8\x8f" }, { "question", "\xe2\x9d\x93" },
+	{ "bulb", "\xf0\x9f\x92\xa1" }, { "lock", "\xf0\x9f\x94\x92" }, { "key", "\xf0\x9f\x94\x91" }, { "bell", "\xf0\x9f\x94\x94" },
+	{ "computer", "\xf0\x9f\x92\xbb" }, { "robot", "\xf0\x9f\xa4\x96" }, { "bug", "\xf0\x9f\x90\x9b" }, { "wrench", "\xf0\x9f\x94\xa7" },
+	{ "satellite", "\xf0\x9f\x93\xa1" }, { "radio", "\xf0\x9f\x93\xbb" }, { "musical_note", "\xf0\x9f\x8e\xb5" }, { "headphones", "\xf0\x9f\x8e\xa7" },
+	{ "joystick", "\xf0\x9f\x95\xb9\xef\xb8\x8f" }, { "ghost", "\xf0\x9f\x91\xbb" }, { "alien", "\xf0\x9f\x91\xbd" }, { "skull", "\xf0\x9f\x92\x80" },
+	{ "cat", "\xf0\x9f\x90\xb1" }, { "dog", "\xf0\x9f\x90\xb6" }, { "coffee", "\xe2\x98\x95" }, { "tea", "\xf0\x9f\x8d\xb5" },
+	{ "pizza", "\xf0\x9f\x8d\x95" }, { "beer", "\xf0\x9f\x8d\xba" }, { "cake", "\xf0\x9f\x8e\x82" }, { "sun", "\xe2\x98\x80\xef\xb8\x8f" },
+	{ "moon", "\xf0\x9f\x8c\x99" }, { "cloud", "\xe2\x98\x81\xef\xb8\x8f" }, { "rain", "\xf0\x9f\x8c\xa7\xef\xb8\x8f" }, { "snow", "\xe2\x9d\x84\xef\xb8\x8f" },
+	{ "rainbow", "\xf0\x9f\x8c\x88" }, { "earth", "\xf0\x9f\x8c\x8d" }, { "palm", "\xf0\x9f\x8c\xb4" }, { "wave_water", "\xf0\x9f\x8c\x8a" },
+	{ "100pct", "\xf0\x9f\x92\xaf" }, { "party", "\xf0\x9f\xa5\xb3" }, { "facepalm", "\xf0\x9f\xa4\xa6" }, { "salute", "\xf0\x9f\xab\xa1" },
+};
+
+void wq_emojify(const char *in, char *out, size_t n)
+{
+	size_t j = 0;
+	for (const char *p = in; *p && j + 1 < n; ) {
+		if (*p == ':') {
+			const char *e = strchr(p + 1, ':');
+			size_t len = e ? (size_t)(e - p - 1) : 0;
+			int done = 0;
+			for (size_t k = 0; len && len < 20 && k < sizeof emoji / sizeof emoji[0]; k++)
+				if (strlen(emoji[k].code) == len && !strncmp(p + 1, emoji[k].code, len) && j + strlen(emoji[k].e) + 1 < n) {
+					strcpy(out + j, emoji[k].e);
+					j += strlen(emoji[k].e);
+					p = e + 1;
+					done = 1;
+					break;
+				}
+			if (done)
+				continue;
+		}
+		out[j++] = *p++;
+	}
+	out[j] = 0;
+}
+
+const char *wq_emoji_list(void)
+{
+	static char buf[2400];
+	buf[0] = 0;
+	for (size_t k = 0; k < sizeof emoji / sizeof emoji[0]; k++)
+		snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "%s:%s: %s", k ? "  " : "", emoji[k].code, emoji[k].e);
+	return buf;
+}
+
+/* --------------------------------------------------- stickers and avatars
+ *   B/room/<r>/sticker/<name>  retained, signed: a small picture for ":name:" in that room
+ *   B/avatar/<uid>             retained, signed: someone's picture */
+
+#define PICTURE_MAX (48 * 1024)
+
+static int pictureOk(const unsigned char *b, int n)
+{
+	return n >= 8 && n <= PICTURE_MAX &&
+	       (!memcmp(b, "\x89PNG", 4) || !memcmp(b, "GIF8", 4) || !memcmp(b, "\xff\xd8\xff", 3) ||
+		!memcmp(b, "/* XPM */", 9) || (!memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WEBP", 4)));
+}
+
+static void pictureDir(char *out, size_t n, const char *sub)
+{
+	spaceDir(out, n);
+	strncat(out, "/", n - strlen(out) - 1);
+	strncat(out, sub, n - strlen(out) - 1);
+	mkdir(out, 0700);
+}
+
+const char *wq_sticker_path(const char *room, const char *name)
+{
+	static char path[800];
+	char dir[600], r[40], nm[40];
+	level(r, sizeof r, room, 1);
+	level(nm, sizeof nm, name, 1);
+	if (!*r || !*nm)
+		return NULL;
+	pictureDir(dir, sizeof dir, "stickers");
+	snprintf(path, sizeof path, "%s/%s-%s.img", dir, r, nm);
+	return access(path, R_OK) ? NULL : path;
+}
+
+const char *wq_avatar_path(const char *uid)
+{
+	static char path[800];
+	char dir[600], u[20];
+	level(u, sizeof u, uid, 0);
+	if (strlen(u) != 16)
+		return NULL;
+	pictureDir(dir, sizeof dir, "avatars");
+	snprintf(path, sizeof path, "%s/%s.img", dir, u);
+	return access(path, R_OK) ? NULL : path;
+}
+
+static unsigned char *readSmall(const char *path, int *n)
+{
+	struct stat st;
+	if (stat(path, &st) || st.st_size > PICTURE_MAX)
+		return NULL;
+	FILE *f = fopen(path, "rb");
+	if (!f)
+		return NULL;
+	unsigned char *b = xmalloc((size_t)st.st_size + 1);
+	*n = (int)fread(b, 1, (size_t)st.st_size, f);
+	fclose(f);
+	return b;
+}
+
+static int pubPicture(const char *topic, const char *mid, const char *ctx, const char *extra, const unsigned char *b, int n)
+{
+	mosquitto_property *p = idProps(mid);
+	mosquitto_property_add_string(&p, MQTT_PROP_CONTENT_TYPE, "application/octet-stream");
+	signProps(&p, mid, ctx, NULL, NULL, extra, b, n);
+	return pubn(topic, b, n, 1, 1, p, NULL, 0);
+}
+
+int wq_set_sticker(Conv *c, const char *name, const char *path)
+{
+	char t[200], nm[40];
+	level(nm, sizeof nm, name, 1);
+	if (!c || !c->isRoom || !c->joined || !*nm) {
+		wq_sys(c, "Stickers belong to a room you have joined: /sticker add name file");
+		return 0;
+	}
+	snprintf(t, sizeof t, "%s/room/%s/sticker/%s", base, c->name, nm);
+	if (!path) {
+		pubn(t, NULL, 0, 1, 1, NULL, NULL, 0);	/* an empty retained message removes it */
+		wq_sys(c, "Removed :%s: from #%s.", nm, c->name);
+		return 1;
+	}
+	int n = 0;
+	unsigned char *b = readSmall(path, &n);
+	if (!b || !pictureOk(b, n)) {
+		free(b);
+		wq_sys(c, "A sticker is a PNG, GIF, JPEG, WebP or XPM picture of 48 KB at most.");
+		return 0;
+	}
+	int rc = pubPicture(t, "sticker", c->key, nm, b, n);
+	free(b);
+	wq_sys(c, rc ? "Could not add the sticker." : "Added :%s: to #%s.", nm, c->name);
+	return rc == 0;
+}
+
+int wq_set_avatar(const char *path)
+{
+	char t[200];
+	snprintf(t, sizeof t, "%s/avatar/%s", base, myUid);
+	if (!path) {
+		pubn(t, NULL, 0, 1, 1, NULL, NULL, 0);
+		return 1;
+	}
+	int n = 0;
+	unsigned char *b = readSmall(path, &n);
+	if (!b || !pictureOk(b, n)) {
+		free(b);
+		wq_sys(cur, "A picture is a PNG, GIF, JPEG, WebP or XPM file of 48 KB at most (the window client shrinks bigger ones).");
+		return 0;
+	}
+	int rc = pubPicture(t, "avatar", "avatar", "", b, n);
+	char mine[800];	/* our own copy, so we see it too */
+	const char *have = wq_avatar_path(myUid);
+	if (!have) {
+		pictureDir(mine, sizeof mine, "avatars");
+		strncat(mine, "/", sizeof mine - strlen(mine) - 1);
+		strncat(mine, myUid, sizeof mine - strlen(mine) - 1);
+		strncat(mine, ".img", sizeof mine - strlen(mine) - 1);
+		have = mine;
+	}
+	FILE *f = fopen(have, "wb");
+	if (f) {
+		fwrite(b, 1, (size_t)n, f);
+		fclose(f);
+	}
+	free(b);
+	return rc == 0;
+}
+
+static void onPicture(const struct mosquitto_message *msg, const Hdr *h, int sticker, const char *room, const char *name)
+{
+	char dir[600], path[800], u[20], r[40], nm[40];
+	int stale;
+	if (sticker) {
+		level(r, sizeof r, room, 1);
+		level(nm, sizeof nm, name, 1);
+		pictureDir(dir, sizeof dir, "stickers");
+		snprintf(path, sizeof path, "%s/%s-%s.img", dir, r, nm);
+	} else {
+		level(u, sizeof u, name, 0);
+		uidOf(h->pk, u);	/* only the key's owner may set its picture */
+		if (strcmp(u, name) || strcmp(h->uid, name))
+			return;
+		pictureDir(dir, sizeof dir, "avatars");
+		snprintf(path, sizeof path, "%s/%s.img", dir, u);
+	}
+	if (!msg->payloadlen) {
+		unlink(path);
+	} else {
+		char ctx[80];
+		snprintf(ctx, sizeof ctx, "#%s", r);
+		if (!pictureOk(msg->payload, msg->payloadlen) ||
+		    checkSender(h, sticker ? "sticker" : "avatar", sticker ? ctx : "avatar", sticker ? nm : "", msg->payload,
+				msg->payloadlen, &stale) == TRUST_UNSIGNED)
+			return;
+		char tmp[820];
+		snprintf(tmp, sizeof tmp, "%s.new", path);
+		FILE *f = fopen(tmp, "wb");
+		if (!f)
+			return;
+		int ok = fwrite(msg->payload, 1, (size_t)msg->payloadlen, f) == (size_t)msg->payloadlen;
+		if (fclose(f) || !ok || rename(tmp, path)) {
+			unlink(tmp);
+			return;
+		}
+	}
+	if (wq_hooks.event)
+		wq_hooks.event(cur, sticker ? "sticker" : "avatar");
+	if (cur)
+		changed(cur);
+	lists();
+}
+
+/* ------------------------------------------------------------ read markers
+ *   B/read/<our uid>/<hash of the conversation>  retained, sealed with a key only our
+ *   identity can make: where we read up to, so our other computers stop counting it unread */
+
+static void readTopic(const Conv *c, char *t, size_t n)
+{
+	unsigned char md[32];
+	char hx[17];
+	unsigned char in[96];
+	size_t kl = strlen(c->key);
+	memcpy(in, readKey, 32);
+	memcpy(in + 32, c->key, kl > 60 ? 60 : kl);
+	SHA256(in, 32 + (kl > 60 ? 60 : kl), md);	/* the room or person is not readable from the topic */
+	tohex(hx, md, 8);
+	snprintf(t, n, "%s/read/%s/%s", base, myUid, hx);
+}
+
+static void countUnread(Conv *c)
+{
+	int n = 0;
+	for (int i = 0; i < c->n; i++)
+		if (!c->m[i].mine && !c->m[i].sys && !c->m[i].deleted && c->m[i].ts > c->readTs)
+			n++;
+	if (n != c->unread) {
+		c->unread = n;
+		lists();
+	}
+}
+
+static void pubRead(Conv *c)
+{
+	char t[200], plain[120];
+	time_t last = 0;
+	for (int i = 0; i < c->n; i++)
+		if (!c->m[i].sys && c->m[i].ts > last)
+			last = c->m[i].ts;
+	if (!last || last <= c->readTs || connState != 2)
+		return;
+	c->readTs = last;
+	readTopic(c, t, sizeof t);
+	snprintf(plain, sizeof plain, "%s\t%ld", c->key, (long)last);
+	int len;
+	unsigned char *ct = seal(readKey, "wmqtt-read", plain, (int)strlen(plain), &len);
+	mosquitto_property *p = idProps("read");
+	mosquitto_property_add_int32(&p, MQTT_PROP_MESSAGE_EXPIRY_INTERVAL, 30 * 86400);
+	pubn(t, ct, len, 1, 1, p, NULL, 0);
+	free(ct);
+}
+
+static void onRead(const struct mosquitto_message *msg)
+{
+	int len;
+	unsigned char *p = unseal(readKey, "wmqtt-read", msg->payload, msg->payloadlen, &len);
+	if (!p)
+		return;		/* not made by our identity */
+	char plain[160];
+	snprintf(plain, sizeof plain, "%.*s", len, (char *)p);
+	free(p);
+	char *tab = strchr(plain, '\t');
+	if (!tab)
+		return;
+	*tab = 0;
+	Conv *c = wq_find(plain);
+	if (!c && plain[0] == '@')
+		c = wq_dm(plain + 1, plain + 1);
+	if (!c)
+		return;
+	time_t ts = atol(tab + 1);
+	if (ts > c->readTs) {
+		c->readTs = ts;
+		countUnread(c);
+	}
 }
 
 /* ------------------------------------------------ account names and profiles
@@ -2827,7 +3345,7 @@ static void on_message(struct mosquitto *mq, void *o, const struct mosquitto_mes
 	int nl = 0;
 	for (char *s = strtok_r(rest, "/", &save); s && nl < 5; s = strtok_r(NULL, "/", &save))
 		lv[nl++] = s;
-	if (nl < 2)
+	if (nl < 2 && !(nl == 1 && !strcmp(lv[0], "report")))	/* B/report is the one topic one level deep */
 		return;
 	Hdr h;
 	readHdr(props, &h);
@@ -2840,6 +3358,12 @@ static void on_message(struct mosquitto *mq, void *o, const struct mosquitto_mes
 			sid = SUB_NAME;
 		else if (!strcmp(lv[0], "profile"))
 			sid = SUB_PROFILE;
+		else if (!strcmp(lv[0], "avatar"))
+			sid = SUB_AVATAR;
+		else if (!strcmp(lv[0], "read"))
+			sid = SUB_READ;
+		else if (!strcmp(lv[0], "report") && nl == 1)
+			sid = SUB_REPORT;
 		else if (!strcmp(lv[0], "user"))
 			sid = SUB_INBOX;
 		else if (nl >= 3 && !strcmp(lv[2], "meta"))
@@ -2852,15 +3376,20 @@ static void on_message(struct mosquitto *mq, void *o, const struct mosquitto_mes
 			sid = SUB_MOD;
 		else if (nl >= 3 && !strcmp(lv[2], "lock"))
 			sid = SUB_LOCK;
+		else if (nl >= 4 && !strcmp(lv[2], "sticker"))
+			sid = SUB_STICKER;
 		else
 			sid = SUB_ROOMMSG;
 	}
 	char body[400];
 	int blen = msg->payloadlen < (int)sizeof body - 1 ? msg->payloadlen : (int)sizeof body - 1;
-	memcpy(body, msg->payload, (size_t)(blen > 0 ? blen : 0));
-	body[blen > 0 ? blen : 0] = 0;
+	if (blen > 0 && msg->payload)	/* an empty message (a retained clear) has no payload at all */
+		memcpy(body, msg->payload, (size_t)blen);
+	else
+		blen = 0;
+	body[blen] = 0;
 	char uid[20];
-	level(uid, sizeof uid, lv[1], 0);
+	level(uid, sizeof uid, lv[1] ? lv[1] : "", 0);
 
 	switch (sid) {
 	case SUB_PRESENCE:
@@ -2894,6 +3423,20 @@ static void on_message(struct mosquitto *mq, void *o, const struct mosquitto_mes
 	}
 	case SUB_NAME:
 		onName(msg, &h, lv[1], body);
+		break;
+	case SUB_REPORT:
+		onReport(msg, &h, props);
+		break;
+	case SUB_STICKER:
+		onPicture(msg, &h, 1, lv[1], lv[3]);
+		break;
+	case SUB_AVATAR:
+		if (nl >= 2)
+			onPicture(msg, &h, 0, NULL, lv[1]);
+		break;
+	case SUB_READ:
+		if (nl >= 3 && !strcmp(lv[1], myUid))
+			onRead(msg);
 		break;
 	case SUB_PROFILE:
 		onProfile(msg, &h, uid, body);
@@ -3135,6 +3678,11 @@ static void on_publish(struct mosquitto *m, void *o, int mid, int reason, const 
 static void on_subscribe(struct mosquitto *m, void *o, int mid, int n, const int *granted, const mosquitto_property *props)
 {
 	(void)m; (void)o; (void)props;
+	if (mid && mid == reportSubMid) {	/* only moderators may read reports */
+		wq_is_moderator = n >= 1 && granted[0] < 128;
+		reportSubMid = 0;
+		return;
+	}
 	if (mid == spaceSubMid && (n < 1 || granted[0] >= 128)) {
 		noAccess = 1;
 		if (!*conn.user)
@@ -3221,6 +3769,7 @@ void wq_set_space(const char *space, const char *phrase)
 	npeers = 0;
 	knownLoad();
 	rkLoad();
+	ignoreLoad();
 	deriveSpaceKey();
 	prekLoad();
 	prekMaintain();
@@ -3543,6 +4092,26 @@ Msg *wq_send(Conv *c, const char *op, const char *ref, const void *data, int dle
 	}
 	if (*op || file)
 		burn = 0;
+	char emo[4100];
+	if (!file && data && dlen < 4000 && (!*op || !strcmp(op, "edit"))) {	/* :wave: and friends */
+		char plain[4001];
+		snprintf(plain, sizeof plain, "%.*s", dlen, (const char *)data);
+		wq_emojify(plain, emo, sizeof emo);
+		if (strcmp(emo, plain)) {
+			data = emo;
+			dlen = (int)strlen(emo);
+			if (shown && !strcmp(shown, plain))
+				shown = emo;
+		}
+	}
+	if (!*op && !file) {	/* a pace everyone can keep up with */
+		rateRefill();
+		if (rateTokens < 0.999) {
+			wq_sys(c, "Slow down: two messages a second at most.");
+			return NULL;
+		}
+		rateTokens -= 1;
+	}
 	Hdr fx;
 	memset(&fx, 0, sizeof fx);
 	if (file)
@@ -4109,7 +4678,9 @@ static const char *HELP =
 	"  /reply [nick] text  /react emoji [nick]  /edit text  /delete  /remove nick (moderators)\n"
 	"  /send path  /search words  /nick name  /who  /away  /back  /ping nick  /trust nick\n"
 	"  /verify nick [yes]  /unverify nick  /lock  /invite nick  /rekey [nick...]  /holders  /devices\n"
-	"  /status [text]  /whois nick  /poll question | option | option...  /vote n [nick]  /thread [nick]";
+	"  /status [text]  /whois nick  /poll question | option | option...  /vote n [nick]  /thread [nick]\n"
+	"  /ignore nick  /unignore nick  /ignored  /report nick reason  /emoji  /sticker add|remove name [file]  /stickers  /avatar [file]\n"
+	"  /read (mark read on all your computers)  /unread";
 
 int wq_command(Conv *c, const char *input)
 {
@@ -4239,6 +4810,69 @@ int wq_command(Conv *c, const char *input)
 				 ri[i].joined ? ", joined" : "", ri[i].locked ? ", locked" : "", ri[i].private_ ? ", private" : "",
 				 *ri[i].topic ? "  -  " : "", ri[i].topic);
 		wq_sys(c, "Rooms:%s%s", n ? buf : " none seen yet", n ? "\n/join a name to go in." : "");
+	} else if ((!strcmp(line, "/ignore") || !strcmp(line, "/unignore")) && *arg) {
+		wq_ignore(arg, !strcmp(line, "/ignore"));
+	} else if (!strcmp(line, "/ignored")) {
+		char buf[1200] = "";
+		for (int i = 0; i < nignored; i++) {
+			Peer *p = wq_peer(ignoredList[i]);
+			snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "%s%s", *buf ? ", " : "", p ? p->nick : ignoredList[i]);
+		}
+		wq_sys(c, *buf ? "Ignoring: %s" : "You are not ignoring anyone.%s", buf);
+	} else if (!strcmp(line, "/report") && *arg) {
+		char *sp = strchr(arg, ' ');
+		if (sp)
+			*sp++ = 0;
+		wq_report(c, arg, sp ? sp : "");
+	} else if (!strcmp(line, "/read")) {	/* mark this conversation read, on all our computers */
+		if (c) {
+			wq_seen(c);
+			wq_sys(c, "Marked as read.");
+		}
+	} else if (!strcmp(line, "/unread")) {
+		char buf[1500] = "";
+		for (int i = 0; i < nconvs; i++) {
+			if (convs[i]->readTs)
+				countUnread(convs[i]);
+			if (convs[i]->unread)
+				snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "%s%s%s %d", *buf ? ", " : "", convs[i]->isRoom ? "#" : "@",
+					 convs[i]->name, convs[i]->unread);
+		}
+		wq_sys(c, *buf ? "Unread: %s" : "Nothing unread.%s", buf);
+	} else if (!strcmp(line, "/emoji")) {
+		wq_sys(c, "Type these in any message: %s", wq_emoji_list());
+	} else if (!strcmp(line, "/sticker") && *arg) {
+		char *a[3] = { 0 }, *sv = NULL;
+		int n = 0;
+		for (char *t = strtok_r(arg, " ", &sv); t && n < 3; t = strtok_r(NULL, " ", &sv))
+			a[n++] = t;
+		if (n == 3 && !strcmp(a[0], "add"))
+			wq_set_sticker(c, a[1], a[2]);
+		else if (n == 2 && !strcmp(a[0], "remove"))
+			wq_set_sticker(c, a[1], NULL);
+		else
+			wq_sys(c, "/sticker add name file   /sticker remove name   (then :name: in a message shows it)");
+	} else if (!strcmp(line, "/stickers")) {
+		char dir[600], buf[1500] = "", pre[50];
+		DIR *d;
+		struct dirent *e;
+		pictureDir(dir, sizeof dir, "stickers");
+		snprintf(pre, sizeof pre, "%s-", c && c->isRoom ? c->name : "");
+		if ((d = opendir(dir))) {
+			while ((e = readdir(d)))
+				if (!strncmp(e->d_name, pre, strlen(pre)) && endsWith(e->d_name, ".img"))
+					snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "%s:%.*s:", *buf ? "  " : "",
+						 (int)(strlen(e->d_name) - strlen(pre) - 4), e->d_name + strlen(pre));
+			closedir(d);
+		}
+		wq_sys(c, *buf ? "Stickers here: %s" : "No stickers in this room yet (/sticker add name file).%s", buf);
+	} else if (!strcmp(line, "/avatar")) {
+		if (*arg && wq_set_avatar(arg))
+			wq_sys(c, "Your picture is set.");
+		else if (!*arg) {
+			wq_set_avatar(NULL);
+			wq_sys(c, "Your picture is removed.");
+		}
 	} else if (!strcmp(line, "/status")) {
 		wq_set_note(arg);
 		wq_sys(c, *arg ? "Your status: %s" : "Status text cleared.%s", *arg ? arg : "");
@@ -4298,6 +4932,8 @@ int wq_command(Conv *c, const char *input)
 		       *p->account ? ", account " : "", p->account,
 		       p->verified ? ", verified" : "", p->clash ? (owner ? ", NAME REGISTERED TO SOMEONE ELSE" : ", unexpected key") : "",
 		       *p->rooms ? ", in " : "", p->rooms);
+		if (p->ignored || wq_avatar_path(p->uid))
+			wq_sys(c, "%s%s", p->ignored ? "(you are ignoring them) " : "", wq_avatar_path(p->uid) ? "(has a picture)" : "");
 	} else if (!strcmp(line, "/devices")) {
 		char buf[600] = "";
 		for (int i = 0; i < selfPeer.ndev; i++)
@@ -4352,7 +4988,7 @@ int wq_command(Conv *c, const char *input)
 typedef struct {
 	int stage;		/* 1 connected, 2 subscribed and request sent, 3 answered */
 	char text[220], topic[96];
-	const char *user, *pass, *invite;
+	const char *user, *pass, *invite, *op, *newpass;
 } Signup;
 
 static void suConnect(struct mosquitto *m, void *o, int rc, int flags, const mosquitto_property *props)
@@ -4380,6 +5016,11 @@ static void suSubscribed(struct mosquitto *m, void *o, int mid, int n, const int
 	mosquitto_property *p = NULL;
 	mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, "user", su->user);
 	mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, "invite", su->invite);
+	if (su->op && strcmp(su->op, "create")) {	/* changing or deleting an account: the payload is its current password */
+		mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, "op", su->op);
+		if (su->newpass)
+			mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, "new", su->newpass);
+	}
 	mosquitto_property_add_string(&p, MQTT_PROP_RESPONSE_TOPIC, su->topic);
 	mosquitto_property_add_int32(&p, MQTT_PROP_MESSAGE_EXPIRY_INTERVAL, 30);
 	mosquitto_publish_v5(m, NULL, "wmqtt-signup/request", (int)strlen(su->pass), su->pass, 1, false, p);
@@ -4398,9 +5039,17 @@ static void suMessage(struct mosquitto *m, void *o, const struct mosquitto_messa
 int wq_signup(const char *host, int port, int tls, const char *cafile, const char *user, const char *pass,
 	      const char *invite, char *out, size_t n)
 {
+	return wq_account("create", host, port, tls, cafile, user, pass, NULL, invite, out, n);
+}
+
+int wq_account(const char *op, const char *host, int port, int tls, const char *cafile, const char *user, const char *pass,
+	       const char *newpass, const char *invite, char *out, size_t n)
+{
 	char rnd[20];
 	Signup su;
 	memset(&su, 0, sizeof su);
+	su.op = op;
+	su.newpass = newpass;
 	randhex(rnd, 8);
 	snprintf(su.topic, sizeof su.topic, "wmqtt-signup/reply/%s", rnd);
 	su.user = user;

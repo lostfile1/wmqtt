@@ -11,9 +11,12 @@
  *   @reply text       answers the message that asked
  *   @file path        sends a file          @voice path   sends a voice note
  *   @status text      sets the bot's status @poll question | option | option
+ *   @dm text          a direct message to whoever asked (or who just arrived)
  *
  * Scripts named every-<N>m-<name> (or <N>h) run on their own every N minutes
- * (hours); what they print goes to the first room.
+ * (hours); what they print goes to the first room.  A script named on-arrival runs
+ * when someone comes online, with WMQTT_FIRST=1 the first time the bot sees them:
+ * the place for a welcome.  Output is paced to two lines a second.
  *
  * Environment for every script: WMQTT_ROOM (room name, or empty in a direct
  * message), WMQTT_NICK and WMQTT_UID of who asked, WMQTT_VERIFIED (1 if they
@@ -49,7 +52,7 @@
 typedef struct {
 	pid_t pid;
 	int fd;
-	char convKey[80], askMid[24], name[40], uid[20], buf[4096];
+	char convKey[80], askMid[24], name[40], uid[20], dmNick[40], buf[4096];
 	size_t len;
 	time_t deadline;
 	int lines;
@@ -58,7 +61,12 @@ typedef struct {
 static Job jobs[MAXJOBS];
 static char botDir[600], stateDir[600], prefix[8] = "!", only[600];
 static long maxTime = 86400;
-static int maxLines = 40;
+static int maxLines = 20;
+
+/* output waits here and goes out at the pace the core allows (2 a second) */
+typedef struct { char convKey[80], askMid[24], dmNick[40], line[1200]; } Out;
+static Out outq[256];
+static int outHead, outTail;
 static volatile sig_atomic_t stop;
 
 static void onSignal(int sig)
@@ -92,18 +100,51 @@ static int scriptPath(const char *name, char *out, size_t n)
 	return !stat(out, &st) && S_ISREG(st.st_mode) && !access(out, X_OK);
 }
 
+static void sendOut(const Out *o);
+
 static void post(Job *j, const char *line)
 {
-	Conv *c = wq_find(j->convKey);
-	if (!c || !*line)
+	if (!*line)
 		return;
 	if (j->lines++ >= maxLines) {
 		if (j->lines == maxLines + 1)
-			wq_say(c, "(more output cut off)", 0);
+			line = "(more output cut off)";
+		else
+			return;
+	}
+	if ((outTail + 1) % 256 == outHead)
+		return;		/* the queue is full: drop rather than flood */
+	Out *o = &outq[outTail];
+	scopy(o->convKey, sizeof o->convKey, j->convKey);
+	scopy(o->askMid, sizeof o->askMid, j->askMid);
+	scopy(o->dmNick, sizeof o->dmNick, j->dmNick);
+	scopy(o->line, sizeof o->line, line);
+	outTail = (outTail + 1) % 256;
+}
+
+static void pumpOut(void)
+{
+	while (outHead != outTail && wq_rate_wait() == 0) {
+		sendOut(&outq[outHead]);
+		outHead = (outHead + 1) % 256;
+	}
+}
+
+static void sendOut(const Out *o)
+{
+	Conv *c = wq_find(o->convKey);
+	const char *line = o->line;
+	if (!c)
+		return;
+	if (!strncmp(line, "@dm ", 4)) {
+		Peer *p = *o->dmNick ? wq_peer_nick(o->dmNick) : NULL;
+		Conv *dm = p ? wq_dm(p->uid, p->nick) : NULL;
+		if (dm)
+			wq_say(dm, line + 4, 0);
 		return;
 	}
 	if (!strncmp(line, "@reply ", 7))
-		wq_send(c, NULL, j->askMid, line + 7, (int)strlen(line + 7), NULL, 0, line + 7, 0);
+		wq_send(c, NULL, o->askMid, line + 7, (int)strlen(line + 7), NULL, 0, line + 7, 0);
 	else if (!strncmp(line, "@file ", 6) || !strncmp(line, "@voice ", 7))
 		wq_send_file(c, strchr(line, ' ') + 1);
 	else if (!strncmp(line, "@status ", 8))
@@ -116,7 +157,7 @@ static void post(Job *j, const char *line)
 		wq_say(c, line, 0);
 }
 
-static void start(Conv *c, const char *name, const char *args, const Msg *m, int verified)
+static void start(Conv *c, const char *name, const char *args, const Msg *m, int verified, const Peer *arrived)
 {
 	char path[700], state[700];
 	int slot = -1, theirs = 0;
@@ -153,8 +194,8 @@ static void start(Conv *c, const char *name, const char *args, const Msg *m, int
 		if (devnull >= 0)
 			dup2(devnull, 0);
 		setenv("WMQTT_ROOM", c->isRoom ? c->name : "", 1);
-		setenv("WMQTT_NICK", m ? m->nick : "", 1);
-		setenv("WMQTT_UID", m ? m->uid : "", 1);
+		setenv("WMQTT_NICK", m ? m->nick : arrived ? arrived->nick : "", 1);
+		setenv("WMQTT_UID", m ? m->uid : arrived ? arrived->uid : "", 1);
 		setenv("WMQTT_VERIFIED", verified ? "1" : "0", 1);
 		setenv("WMQTT_TEXT", args, 1);
 		setenv("WMQTT_BOT_STATE", state, 1);
@@ -184,7 +225,8 @@ static void start(Conv *c, const char *name, const char *args, const Msg *m, int
 	scopy(j->askMid, sizeof j->askMid, m ? m->mid : "");
 	scopy(j->name, sizeof j->name, name);
 	scopy(j->uid, sizeof j->uid, m ? m->uid : "");
-	printf("ran %s for %s in %s%s\n", name, m ? m->nick : "the timer", c->isRoom ? "#" : "@", c->name);
+	scopy(j->dmNick, sizeof j->dmNick, m ? m->nick : arrived ? arrived->nick : "");
+	printf("ran %s for %s in %s%s\n", name, m ? m->nick : arrived ? arrived->nick : "the timer", c->isRoom ? "#" : "@", c->name);
 	fflush(stdout);
 }
 
@@ -195,7 +237,7 @@ static void builtinHelp(Conv *c)
 	struct dirent *e;
 	char path[700];
 	while (d && (e = readdir(d)))
-		if (strncmp(e->d_name, "every-", 6) && scriptPath(e->d_name, path, sizeof path))
+		if (strncmp(e->d_name, "every-", 6) && strcmp(e->d_name, "on-arrival") && scriptPath(e->d_name, path, sizeof path))
 			snprintf(list + strlen(list), sizeof list - strlen(list), "%s%s%s", *list ? "  " : "", prefix, e->d_name);
 	if (d)
 		closedir(d);
@@ -224,10 +266,35 @@ static void hookMsg(Conv *c, Msg *m, int live)
 	char path[700];
 	Peer *p = wq_peer(m->uid);
 	int verified = p && (p->verified || *p->account);
-	if (scriptPath(name, path, sizeof path) && strncmp(name, "every-", 6))
-		start(c, name, args, m, verified);
+	if (scriptPath(name, path, sizeof path) && strncmp(name, "every-", 6) && strcmp(name, "on-arrival"))
+		start(c, name, args, m, verified, NULL);
 	else if (!strcmp(name, "help"))
 		builtinHelp(c);
+}
+
+/* someone came online: on-arrival, with WMQTT_FIRST=1 if the bot never saw them before */
+static const char *firstRoom;
+
+static void hookArrived(Peer *p)
+{
+	char path[700], seen[700], line[64];
+	if (p->ignored || !scriptPath("on-arrival", path, sizeof path))
+		return;
+	snprintf(seen, sizeof seen, "%s/seen-people", stateDir);
+	int first = 1;
+	FILE *f = fopen(seen, "r");
+	while (f && fgets(line, sizeof line, f))
+		if (!strncmp(line, p->uid, 16))
+			first = 0;
+	if (f)
+		fclose(f);
+	if (first && (f = fopen(seen, "a"))) {
+		fprintf(f, "%s\n", p->uid);
+		fclose(f);
+	}
+	setenv("WMQTT_FIRST", first ? "1" : "0", 1);	/* inherited by the script */
+	start(wq_room(firstRoom), "on-arrival", "", NULL, p->verified || *p->account, p);
+	unsetenv("WMQTT_FIRST");
 }
 
 /* drain output; finish what has ended or run out of time */
@@ -308,7 +375,7 @@ static void usage(void)
 		"            environment: WMQTT_PASSWORD, WMQTT_PHRASE, WMQTT_LOCAL_PHRASE\n"
 		"bot:        --bots folder (default <dir>/bots, else " BOTDIR ")\n"
 		"            --prefix ! (what starts a command)   --only nick,nick (who may use it)\n"
-		"            --max-time seconds (per run, default 86400)   --max-lines n (per run, default 40)\n");
+		"            --max-time seconds (per run, default 86400)   --max-lines n (per run, default 20)\n");
 	exit(2);
 }
 
@@ -320,6 +387,10 @@ int main(int argc, char **argv)
 	for (int i = 1; i < argc; i++) {
 		const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
 #define TAKE(dst) do { if (!v) usage(); dst = v; i++; } while (0)
+		if (!strcmp(a, "--version")) {
+			printf("wmqtt-bot %s\n", WQ_VERSION);
+			return 0;
+		}
 		if (!strcmp(a, "-h")) TAKE(host);
 		else if (!strcmp(a, "-p") && v) { port = atoi(v); i++; }
 		else if (!strcmp(a, "-u")) TAKE(user);
@@ -373,6 +444,8 @@ int main(int argc, char **argv)
 	wq_claim_name = claim;
 	wq_want_history = 0;	/* only what is said while it runs */
 	wq_hooks.msg = hookMsg;
+	wq_hooks.joined = hookArrived;
+	firstRoom = rooms[0];
 	for (int r = 0; r < nrooms; r++)
 		wq_room(rooms[r])->joined = 1;
 	findTimers();
@@ -386,11 +459,12 @@ int main(int argc, char **argv)
 	while (!stop) {
 		wq_loop();
 		pumpJobs();
+		pumpOut();
 		time_t now = time(NULL);
 		for (int t = 0; t < ntimers && connState == 2; t++)
 			if (now >= timers[t].next) {
 				timers[t].next = now + timers[t].every;
-				start(wq_room(rooms[0]), timers[t].name, "", NULL, 0);
+				start(wq_room(rooms[0]), timers[t].name, "", NULL, 0, NULL);
 			}
 		usleep(20000);
 	}

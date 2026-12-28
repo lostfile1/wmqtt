@@ -11,6 +11,12 @@
  *   member   SPACE ROOM USER     let USER into a private room      (unmember to undo)
  *   mod      SPACE ROOM USER     make USER a moderator of the room (unmod to undo)
  *   rooms                        list rooms that have rules
+ *   ban USER [TIME] [reason]     lock an account out (TIME like 30m, 12h, 7d; none: until unban)
+ *   unban USER                   let it back in
+ *   bans                         list banned accounts
+ *   unban-expired                end bans whose time is up (wmqtt-signup does this every minute)
+ *   moderator USER               moderator of the whole server: reads reports, removes messages
+ *                                in every room (unmoderator to undo)
  *
  *   options: -h host  -p port  -u admin  --tls  --cafile file
  *   the admin password is read from WMQTT_ADMIN_PASSWORD
@@ -24,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define CONTROL "$CONTROL/dynamic-security/v1"
@@ -31,7 +38,8 @@
 #define RULE_PRIORITY 10	/* above wmqtt-chat's general "wmqtt/#" allow */
 #define ROLE_PRIORITY 10	/* member and moderator roles outrank wmqtt-chat */
 
-static int answered, failed, listing;
+static int answered, failed, listing;	/* listing: 1 rooms, 2 bans, 3 expired bans */
+static char followUp[8192];			/* unban-expired: the second request */
 static char request[8192];
 
 static void level(char *dst, size_t n, const char *src)
@@ -82,7 +90,10 @@ static void on_message(struct mosquitto *m, void *o, const struct mosquitto_mess
 {
 	(void)m; (void)o;
 	char *json = malloc((size_t)msg->payloadlen + 1);
-	memcpy(json, msg->payload, (size_t)msg->payloadlen);
+	if (!json)
+		return;
+	if (msg->payloadlen)
+		memcpy(json, msg->payload, (size_t)msg->payloadlen);
 	json[msg->payloadlen] = 0;
 	/* one response per command, in order */
 	for (char *p = strstr(json, "\"command\""); p; p = strstr(p + 1, "\"command\"")) {
@@ -96,6 +107,47 @@ static void on_message(struct mosquitto *m, void *o, const struct mosquitto_mess
 				failed = 1;
 			}
 		}
+	}
+	if (listing == 2 || listing == 3) {	/* clients, with their descriptions */
+		time_t now = time(NULL);
+		int any = 0;
+		for (char *u = strstr(json, "\"username\":\""); u; ) {
+			char *next = strstr(u + 12, "\"username\":\"");
+			char user[64];
+			snprintf(user, sizeof user, "%.*s", (int)strcspn(u + 12, "\""), u + 12);
+			char *d = strstr(u, "\"textdescription\":\"wmqtt-ban until=");
+			if (d && (!next || d < next) && userOk(user)) {
+				long until = atol(d + 36);
+				char *r = strstr(d, "reason=");
+				char why[120] = "";
+				if (r && (!next || r < next))
+					snprintf(why, sizeof why, "%.*s", (int)strcspn(r + 7, "\""), r + 7);
+				if (listing == 2) {
+					char when[40] = "until unbanned";
+					if (until) {
+						struct tm tm;
+						time_t t = until;
+						localtime_r(&t, &tm);
+						strftime(when, sizeof when, "until %Y-%m-%d %H:%M", &tm);
+					}
+					printf("%-20s %s%s%s\n", user, when, *why ? "  " : "", why);
+					any = 1;
+				} else if (until > 0 && until <= now) {
+					size_t l = strlen(followUp);
+					snprintf(followUp + l, sizeof followUp - l, "%s{\"command\":\"enableClient\",\"username\":\"%s\"},"
+						 "{\"command\":\"modifyClient\",\"username\":\"%s\",\"textdescription\":\"\"}",
+						 l ? "," : "", user, user);
+					printf("ban ended for %s\n", user);
+					any = 1;
+				}
+			}
+			u = next;
+		}
+		if (!any)
+			printf(listing == 2 ? "nobody is banned\n" : "no ban has run out\n");
+		free(json);
+		answered = 1;
+		return;
 	}
 	if (listing) {
 		char *r = strstr(json, "\"rolenames\":[");
@@ -154,9 +206,13 @@ static void usage(void)
 		"  member SPACE ROOM USER | unmember SPACE ROOM USER\n"
 		"  mod SPACE ROOM USER | unmod SPACE ROOM USER\n"
 		"  rooms\n"
+		"  ban USER [30m|12h|7d] [reason] | unban USER | bans | unban-expired\n"
+		"  moderator USER | unmoderator USER   (the whole server: reports, removals)\n"
 		"  admin password: WMQTT_ADMIN_PASSWORD\n");
 	exit(2);
 }
+
+#define WMQTT_ADMIN_VERSION "0.8"
 
 int main(int argc, char **argv)
 {
@@ -169,6 +225,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(a, "-u") && v) admin = v, i++;
 		else if (!strcmp(a, "--tls")) tls = 1;
 		else if (!strcmp(a, "--cafile") && v) cafile = v, tls = 1, i++;
+		else if (!strcmp(a, "--version")) return printf("wmqtt-admin " WMQTT_ADMIN_VERSION "\n"), 0;
 		else if (a[0] == '-') usage();
 		else break;
 	}
@@ -185,6 +242,53 @@ int main(int argc, char **argv)
 	if (!strcmp(cmd, "rooms")) {
 		listing = 1;
 		add("{\"command\":\"listRoles\"}");
+	} else if (!strcmp(cmd, "bans") || !strcmp(cmd, "unban-expired")) {
+		listing = !strcmp(cmd, "bans") ? 2 : 3;
+		add("{\"command\":\"listClients\",\"verbose\":true}");
+	} else if (!strcmp(cmd, "ban") || !strcmp(cmd, "unban")) {
+		const char *who = i + 1 < argc ? argv[i + 1] : "";
+		if (!userOk(who))
+			usage();
+		if (!strcmp(cmd, "unban"))
+			add("{\"command\":\"enableClient\",\"username\":\"%s\"},"
+			    "{\"command\":\"modifyClient\",\"username\":\"%s\",\"textdescription\":\"\"}", who, who);
+		else {
+			long secs = 0;
+			int at = i + 2;
+			if (at < argc && isdigit((unsigned char)argv[at][0])) {	/* 30m, 12h, 7d */
+				char unit = argv[at][strlen(argv[at]) - 1];
+				secs = atol(argv[at]) * (unit == 'd' ? 86400 : unit == 'h' ? 3600 : unit == 'm' ? 60 : 1);
+				at++;
+			}
+			char why[120] = "";
+			for (; at < argc; at++) {	/* the reason: plain words only, it goes into JSON */
+				if (*why && strlen(why) + 2 < sizeof why)
+					strcat(why, " ");
+				for (const char *c = argv[at]; *c && strlen(why) + 2 < sizeof why; c++)
+					if (isalnum((unsigned char)*c) || strchr(" .,-_!?", *c)) {
+						size_t l = strlen(why);
+						why[l] = *c;
+						why[l + 1] = 0;
+					}
+			}
+			add("{\"command\":\"disableClient\",\"username\":\"%s\"},"
+			    "{\"command\":\"modifyClient\",\"username\":\"%s\",\"textdescription\":\"wmqtt-ban until=%ld reason=%s\"}",
+			    who, who, secs ? (long)time(NULL) + secs : 0L, why);
+		}
+	} else if (!strcmp(cmd, "moderator") || !strcmp(cmd, "unmoderator")) {
+		const char *who = i + 1 < argc ? argv[i + 1] : "";
+		if (!userOk(who))
+			usage();
+		if (!strcmp(cmd, "moderator")) {
+			add("{\"command\":\"createRole\",\"rolename\":\"wmqtt-moderators\",\"acls\":["
+			    "{\"acltype\":\"subscribePattern\",\"topic\":\"wmqtt/+/report\",\"allow\":true,\"priority\":%d},"
+			    "{\"acltype\":\"publishClientReceive\",\"topic\":\"wmqtt/+/report\",\"allow\":true,\"priority\":%d},"
+			    "{\"acltype\":\"publishClientSend\",\"topic\":\"wmqtt/+/room/+/mod\",\"allow\":true,\"priority\":%d}]}",
+			    RULE_PRIORITY, RULE_PRIORITY, RULE_PRIORITY);
+			add("{\"command\":\"addClientRole\",\"username\":\"%s\",\"rolename\":\"wmqtt-moderators\",\"priority\":%d}",
+			    who, ROLE_PRIORITY);
+		} else
+			add("{\"command\":\"removeClientRole\",\"username\":\"%s\",\"rolename\":\"wmqtt-moderators\"}", who);
 	} else if (!*space || !*room)
 		usage();
 	else if (!strcmp(cmd, "private") || !strcmp(cmd, "public")) {
@@ -206,8 +310,8 @@ int main(int argc, char **argv)
 	} else if (!strcmp(cmd, "announce") || !strcmp(cmd, "open")) {
 		int on = !strcmp(cmd, "announce");
 		const char *op = on ? "addRoleACL" : "removeRoleACL";
-		const char *leaf[] = { "msg", "meta", "pin", "lock" };
-		for (int k = 0; k < 4; k++) {
+		const char *leaf[] = { "msg", "meta", "pin", "lock", "sticker/#" };
+		for (int k = 0; k < 5; k++) {
 			snprintf(sub, sizeof sub, "wmqtt/%s/room/%s/%s", space, room, leaf[k]);
 			acl(op, ROLE_CHAT, "publishClientSend", sub, 0);
 		}
@@ -254,6 +358,15 @@ int main(int argc, char **argv)
 	}
 	for (int k = 0; k < 100 && !answered; k++)
 		mosquitto_loop(m, 100, 1);
+	if (answered && listing == 3 && *followUp) {	/* now end the bans that ran out */
+		char req[8300];
+		snprintf(req, sizeof req, "{\"commands\":[%s]}", followUp);
+		answered = 0;
+		listing = 0;
+		mosquitto_publish(m, NULL, CONTROL, (int)strlen(req), req, 1, false);
+		for (int k = 0; k < 100 && !answered; k++)
+			mosquitto_loop(m, 100, 1);
+	}
 	mosquitto_disconnect(m);
 	mosquitto_destroy(m);
 	if (!answered) {

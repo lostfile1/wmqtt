@@ -1,0 +1,80 @@
+.TH WMQTT-SAY 1 "December 2026" "wmqtt 0.8" "WMQtt manual"
+.SH NAME
+wmqtt-say \- send to and listen on WMQtt from scripts
+.SH SYNOPSIS
+.B wmqtt-say
+[\fIconnection options\fR] [\fB\-r\fR \fIroom\fR]... [\fB\-t\fR \fInick\fR] [\fIoptions\fR] [\fItext\fR...]
+.SH DESCRIPTION
+.B wmqtt-say
+sends a message, file or command to rooms or a person, or listens and prints what arrives. With no text it sends each line of standard input, paced to two messages a second. It also creates accounts, changes their password and deletes them on brokers running \fBwmqtt-signup\fR(1).
+.SH OPTIONS
+.TP
+\fB\-h\fR \fIhost\fR
+Broker host (default localhost).
+.TP
+\fB\-p\fR \fIport\fR
+Broker port (default 1883).
+.TP
+\fB\-u\fR \fIuser\fR
+Broker account name.
+.TP
+\fB\-\-tls\fR
+Use TLS.
+.TP
+\fB\-\-cafile\fR \fIfile\fR
+CA certificate for a broker with a private certificate; implies \fB\-\-tls\fR.
+.TP
+\fB\-\-version\fR
+Print the version and exit.
+.TP
+\fB\-r\fR \fIroom\fR
+Room to send to (repeatable).
+.TP
+\fB\-t\fR \fInick\fR
+Send a direct message.
+.TP
+\fB\-\-file\fR \fIpath\fR
+Send a file.
+.TP
+\fB\-\-cmd\fR \fI"/command args"\fR
+Run a chat command.
+.TP
+\fB\-\-listen\fR [\fB\-\-history\fR] [\fB\-\-for\fR \fIs\fR] [\fB\-\-count\fR \fIn\fR]
+Print messages as they arrive.
+.TP
+\fB\-\-who\fR
+List who is online.
+.TP
+\fB\-\-signup\fR \fIuser\fR
+Create an account (password WMQTT_PASSWORD).
+.TP
+\fB\-\-change\-password\fR
+Change the password of \fB\-u\fR user to WMQTT_NEW_PASSWORD.
+.TP
+\fB\-\-delete\-account\fR
+Delete the \fB\-u\fR account.
+.TP
+\fB\-\-export\-identity\fR / \fB\-\-import\-identity\fR \fIfile\fR
+Copy your identity to another computer.
+.SH ENVIRONMENT
+.TP
+.B WMQTT_PASSWORD
+Broker password.
+.TP
+.B WMQTT_PHRASE
+Passphrase of the space, which encrypts its rooms.
+.TP
+.B WMQTT_LOCAL_PHRASE
+Unlocks keys and history protected with a local passphrase.
+.TP
+.B WMQTT_NEW_PASSWORD
+New account password for \fB\-\-change\-password\fR.
+.TP
+.B WMQTT_INVITE
+Invite code for \fB\-\-signup\fR.
+.SH SEE ALSO
+\fBwmqtt\fR(1), \fBwmqtt-dock\fR(1), \fBwmqtt-term\fR(1), \fBwmqtt-bot\fR(1), \fBwmqtt-status\fR(1), \fBwmqtt-archive\fR(1), \fBwmqtt-signup\fR(1), \fBwmqtt-admin\fR(1)
+.PP
+https://github.com/lostfile1/wmqtt
+.SH AUTHOR
+lostfile1. MIT license.

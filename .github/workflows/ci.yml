@@ -14,7 +14,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config \
             libmosquitto-dev mosquitto mosquitto-clients libssl-dev openssl \
-            libwings-dev libwraster-dev libwmaker-dev libx11-dev libncurses-dev
+            libwings-dev libwraster-dev libwmaker-dev libx11-dev libncurses-dev gettext groff-base
           sudo systemctl stop mosquitto || true
       - name: build
         run: make -j2
@@ -30,7 +30,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential debhelper pkg-config \
-            libmosquitto-dev libssl-dev libwings-dev libwraster-dev libwmaker-dev libx11-dev libncurses-dev
+            libmosquitto-dev libssl-dev libwings-dev libwraster-dev libwmaker-dev libx11-dev libncurses-dev gettext
       - name: build the packages
         run: |
           dpkg-buildpackage -us -uc -b

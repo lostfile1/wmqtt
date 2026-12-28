@@ -1,0 +1,38 @@
+.TH WMQTT-DOCK 1 "December 2026" "wmqtt 0.8" "WMQtt manual"
+.SH NAME
+wmqtt-dock \- WMQtt unread counts as a Window Maker dockapp
+.SH SYNOPSIS
+.B wmqtt-dock
+[\fB\-e\fR \fIcommand\fR] [\fB\-\-version\fR]
+.SH DESCRIPTION
+.B wmqtt-dock
+is a 64x64 dockapp for the Window Maker Dock or Clip. It connects as a quiet extra computer of your identity, using the settings of the window client, and shows the rooms and direct chats with unread messages, most first. The counts follow your read marks, so they drop when you read on any of your computers. The dot shows the connection: green when connected.
+.PP
+Double-click starts the window client; right-click toggles showing every joined room.
+.SH OPTIONS
+.TP
+\fB\-e\fR \fIcommand\fR
+What a double-click runs (default: wmqtt).
+.TP
+\fB\-\-version\fR
+Print the version and exit.
+.SH ENVIRONMENT
+.TP
+.B WMQTT_PASSWORD
+Broker password.
+.TP
+.B WMQTT_PHRASE
+Passphrase of the space, which encrypts its rooms.
+.TP
+.B WMQTT_LOCAL_PHRASE
+Unlocks keys and history protected with a local passphrase.
+.SH FILES
+.TP
+.I ~/GNUstep/Defaults/WMQtt
+Broker, account, space and rooms are read from here.
+.SH SEE ALSO
+\fBwmqtt\fR(1), \fBwmqtt-term\fR(1), \fBwmqtt-say\fR(1), \fBwmqtt-bot\fR(1), \fBwmqtt-status\fR(1), \fBwmqtt-archive\fR(1), \fBwmqtt-signup\fR(1), \fBwmqtt-admin\fR(1)
+.PP
+https://github.com/lostfile1/wmqtt
+.SH AUTHOR
+lostfile1. MIT license.

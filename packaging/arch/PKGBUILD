@@ -1,13 +1,13 @@
 # Maintainer: lostfile1 <lostfile1@users.noreply.github.com>
 pkgbase=wmqtt
 pkgname=(wmqtt wmqtt-server)
-pkgver=0.7
+pkgver=0.8
 pkgrel=1
 pkgdesc="MQTT 5 chat for the Window Maker desktop"
 arch=(x86_64 aarch64)
 url="https://github.com/lostfile1/wmqtt"
 license=(MIT)
-makedepends=(git pkgconf mosquitto openssl windowmaker libx11 ncurses)
+makedepends=(git pkgconf mosquitto openssl windowmaker libx11 ncurses gettext)
 source=("$pkgbase::git+https://github.com/lostfile1/wmqtt.git#tag=v$pkgver")
 sha256sums=(SKIP)
 
@@ -23,7 +23,7 @@ check() {
 }
 
 package_wmqtt() {
-	pkgdesc="MQTT 5 chat for the Window Maker desktop: window client, terminal client, wmqtt-say and wmqtt-bot"
+	pkgdesc="MQTT 5 chat for the Window Maker desktop: window client, dockapp, terminal client, wmqtt-say and wmqtt-bot"
 	depends=(mosquitto openssl windowmaker libx11 ncurses)
 	optdepends=('libpulse: paplay for sound effects'
 		'pipewire: pw-play for sound effects'
@@ -35,16 +35,18 @@ package_wmqtt() {
 		'curl: the RSS bot script')
 	cd "$pkgbase"
 	make install DESTDIR="$pkgdir" PREFIX=/usr
-	rm "$pkgdir"/usr/bin/wmqtt-{archive,signup,admin}
+	rm "$pkgdir"/usr/bin/wmqtt-{archive,signup,admin,status}
+	rm "$pkgdir"/usr/share/man/man1/wmqtt-{archive,signup,admin,status}.1
 	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
 
 package_wmqtt-server() {
-	pkgdesc="Services for running a WMQtt chat server: archive, sign-up and room administration"
+	pkgdesc="Services for running a WMQtt chat server: archive, sign-up, administration, status page, backups"
 	depends=(mosquitto)
 	backup=()
 	cd "$pkgbase"
-	install -Dm755 -t "$pkgdir/usr/bin" wmqtt-archive wmqtt-signup wmqtt-admin
+	install -Dm755 -t "$pkgdir/usr/bin" wmqtt-archive wmqtt-signup wmqtt-admin wmqtt-status
+	install -Dm644 -t "$pkgdir/usr/share/man/man1" man/wmqtt-{archive,signup,admin,status}.1
 	make install-services DESTDIR="$pkgdir" PREFIX=/usr SYSTEMDDIR=/usr/lib/systemd/system
 	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up WMQtt every night
+
+[Timer]
+OnCalendar=*-*-* 03:27:00
+RandomizedDelaySec=20m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

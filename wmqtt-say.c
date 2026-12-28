@@ -49,6 +49,7 @@ static void usage(void)
 		"            --cmd \"/command args\" (any chat command: /lock /invite /rekey /verify /devices ...)\n"
 		"listen:     --listen [--history] [--raw] [--for seconds] [--count n]   --who\n"
 		"account:    --signup user   (password WMQTT_PASSWORD, invite WMQTT_INVITE)\n"
+		"            -u user --change-password (WMQTT_PASSWORD, WMQTT_NEW_PASSWORD)   -u user --delete-account\n"
 		"identity:   --export-identity file   --import-identity file   (passphrase WMQTT_ID_PHRASE, or asked)\n"
 		"storage:    --protect / --unprotect: a local passphrase for keys and history on disk\n"
 		"            (WMQTT_LOCAL_PHRASE unlocks, WMQTT_NEW_LOCAL_PHRASE sets; asked for otherwise)\n");
@@ -207,7 +208,7 @@ static void hookChanged(Conv *c)
 int main(int argc, char **argv)
 {
 	const char *host = "localhost", *user = NULL, *cafile = NULL, *space = "lobby", *nick = NULL, *keyfile = NULL;
-	const char *to = NULL, *file = NULL, *dir = NULL, *signupUser = NULL;
+	const char *to = NULL, *file = NULL, *dir = NULL, *signupUser = NULL, *acctOp = NULL;
 	const char *op = NULL, *opRef = NULL, *opText = NULL, *replyTo = NULL, *topic = NULL, *pin = NULL;
 	const char *rooms[16], *cmds[16], *exportTo = NULL, *importFrom = NULL;
 	int ncmds = 0, protect = 0, unprotect = 0, claim = 0;
@@ -246,6 +247,12 @@ int main(int argc, char **argv)
 		else if (!strcmp(a, "--count") && v) { wantCount = atol(v); i++; }
 		else if (!strcmp(a, "--who")) who = 1;
 		else if (!strcmp(a, "--signup")) TAKE(signupUser);
+		else if (!strcmp(a, "--change-password")) acctOp = "password";
+		else if (!strcmp(a, "--delete-account")) acctOp = "delete";
+		else if (!strcmp(a, "--version")) {
+			printf("wmqtt-say %s\n", WQ_VERSION);
+			return 0;
+		}
 		else if (!strcmp(a, "--cmd") && v && ncmds < 16) { cmds[ncmds++] = v; i++; }
 		else if (!strcmp(a, "--export-identity")) TAKE(exportTo);
 		else if (!strcmp(a, "--import-identity")) TAKE(importFrom);
@@ -260,6 +267,18 @@ int main(int argc, char **argv)
 	signal(SIGPIPE, SIG_IGN);
 	mosquitto_lib_init();
 
+	if (acctOp) {	/* the account in -u, its password in WMQTT_PASSWORD */
+		char out[220];
+		const char *pw = getenv("WMQTT_PASSWORD"), *np = getenv("WMQTT_NEW_PASSWORD");
+		if (!user || !pw || (!strcmp(acctOp, "password") && !np)) {
+			fprintf(stderr, "wmqtt-say: give the account with -u, its password in WMQTT_PASSWORD%s\n",
+				!strcmp(acctOp, "password") ? " and the new one in WMQTT_NEW_PASSWORD" : "");
+			return 2;
+		}
+		int ok = wq_account(acctOp, host, port, tls, cafile, user, pw, np, NULL, out, sizeof out);
+		printf("%s\n", ok ? (!strcmp(acctOp, "password") ? "password changed" : "account deleted") : out);
+		return ok ? 0 : 1;
+	}
 	if (signupUser) {
 		char out[220];
 		const char *pw = getenv("WMQTT_PASSWORD");
@@ -471,6 +490,8 @@ int main(int argc, char **argv)
 			line[strcspn(line, "\n")] = 0;
 			if (!*line)
 				continue;
+			for (int wait; (wait = wq_rate_wait()) > 0; )	/* two lines a second: the pace everyone's client accepts */
+				run(wait / 1000.0 + 0.02, NULL);
 			sending = 1;
 			setPending(wq_send(c, NULL, replyTo, line, (int)strlen(line), NULL, burn, line, 0));
 			sending = 0;

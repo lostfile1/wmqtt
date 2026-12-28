@@ -1,0 +1,61 @@
+.TH WMQTT-SIGNUP 1 "December 2026" "wmqtt 0.8" "WMQtt manual"
+.SH NAME
+wmqtt-signup \- self-service accounts for Mosquitto
+.SH SYNOPSIS
+.B wmqtt-signup
+[\fB\-\-setup\fR] [\fIconnection options\fR] [\fIoptions\fR]
+.SH DESCRIPTION
+.B wmqtt-signup
+runs next to Mosquitto with the Dynamic Security plugin. It creates accounts that people ask for from WMQtt, changes their passwords and deletes them after checking the current password, binds each account name to its identity, and guards against floods: an account sending too fast is banned for a while. It also lifts timed bans set with \fBwmqtt-admin ban\fR when they run out.
+.PP
+Run it once with \fB\-\-setup\fR to create the roles WMQtt needs. Run \fB\-\-setup\fR again after upgrading.
+.SH OPTIONS
+.TP
+\fB\-h\fR \fIhost\fR
+Broker host (default localhost).
+.TP
+\fB\-p\fR \fIport\fR
+Broker port (default 1883).
+.TP
+\fB\-u\fR \fIuser\fR
+Broker account name.
+.TP
+\fB\-\-tls\fR
+Use TLS.
+.TP
+\fB\-\-cafile\fR \fIfile\fR
+CA certificate for a broker with a private certificate; implies \fB\-\-tls\fR.
+.TP
+\fB\-\-version\fR
+Print the version and exit.
+.TP
+\fB\-u\fR \fIadmin\fR
+Dynamic Security admin account.
+.TP
+\fB\-\-setup\fR
+Create or update the roles, then exit.
+.TP
+\fB\-\-rate\fR \fIN\fR
+Sign-ups per hour.
+.TP
+\fB\-\-no\-guard\fR
+Do not ban flooding accounts.
+.TP
+\fB\-\-guard\-limit\fR \fIN\fR
+Messages per 10 seconds before a ban (default 40).
+.TP
+\fB\-\-guard\-minutes\fR \fIM\fR
+Ban length (default 10).
+.SH ENVIRONMENT
+.TP
+.B WMQTT_ADMIN_PASSWORD
+Admin password (required).
+.TP
+.B WMQTT_INVITE
+Invite code sign-ups must give.
+.SH SEE ALSO
+\fBwmqtt\fR(1), \fBwmqtt-dock\fR(1), \fBwmqtt-term\fR(1), \fBwmqtt-say\fR(1), \fBwmqtt-bot\fR(1), \fBwmqtt-status\fR(1), \fBwmqtt-archive\fR(1), \fBwmqtt-admin\fR(1)
+.PP
+https://github.com/lostfile1/wmqtt
+.SH AUTHOR
+lostfile1. MIT license.

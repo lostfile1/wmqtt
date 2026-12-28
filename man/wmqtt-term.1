@@ -1,0 +1,50 @@
+.TH WMQTT-TERM 1 "December 2026" "wmqtt 0.8" "WMQtt manual"
+.SH NAME
+wmqtt-term \- WMQtt chat in a terminal
+.SH SYNOPSIS
+.B wmqtt-term
+[\fIconnection options\fR] [\fB\-s\fR \fIspace\fR] [\fB\-n\fR \fInick\fR]
+.SH DESCRIPTION
+.B wmqtt-term
+is a curses client sharing identity, settings and history with the window client. Every chat command of the window client works here; \fB/help\fR lists them, Tab completes, PageUp and PageDown scroll.
+.SH OPTIONS
+.TP
+\fB\-h\fR \fIhost\fR
+Broker host (default localhost).
+.TP
+\fB\-p\fR \fIport\fR
+Broker port (default 1883).
+.TP
+\fB\-u\fR \fIuser\fR
+Broker account name.
+.TP
+\fB\-\-tls\fR
+Use TLS.
+.TP
+\fB\-\-cafile\fR \fIfile\fR
+CA certificate for a broker with a private certificate; implies \fB\-\-tls\fR.
+.TP
+\fB\-\-version\fR
+Print the version and exit.
+.TP
+\fB\-s\fR \fIspace\fR
+Space to use.
+.TP
+\fB\-n\fR \fInick\fR
+Nickname.
+.SH ENVIRONMENT
+.TP
+.B WMQTT_PASSWORD
+Broker password.
+.TP
+.B WMQTT_PHRASE
+Passphrase of the space, which encrypts its rooms.
+.TP
+.B WMQTT_LOCAL_PHRASE
+Unlocks keys and history protected with a local passphrase.
+.SH SEE ALSO
+\fBwmqtt\fR(1), \fBwmqtt-dock\fR(1), \fBwmqtt-say\fR(1), \fBwmqtt-bot\fR(1), \fBwmqtt-status\fR(1), \fBwmqtt-archive\fR(1), \fBwmqtt-signup\fR(1), \fBwmqtt-admin\fR(1)
+.PP
+https://github.com/lostfile1/wmqtt
+.SH AUTHOR
+lostfile1. MIT license.

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Runs when someone comes online.  WMQTT_FIRST=1 the first time the bot sees them.
+# Greets newcomers in the bot's first room, and sends them a few tips directly.
+[ "$WMQTT_FIRST" = 1 ] || exit 0
+echo "Welcome, $WMQTT_NICK! :wave:"
+echo "@dm Hi $WMQTT_NICK, a few things to try here: /rooms lists the rooms (Room > Room directory), /join name goes in, /status sets a line next to your name, and /verify nick compares safety codes with someone. Say !help in a room for what I can do."

@@ -1,0 +1,44 @@
+.TH WMQTT 1 "December 2026" "wmqtt 0.8" "WMQtt manual"
+.SH NAME
+wmqtt \- MQTT 5 chat for the Window Maker desktop
+.SH SYNOPSIS
+.B wmqtt
+[\fB\-\-version\fR]
+.SH DESCRIPTION
+.B wmqtt
+is the window client of WMQtt, a chat system built on MQTT 5. Rooms, direct messages, presence, receipts, threads, polls, files, pictures, stickers and voice notes travel as MQTT topics through any MQTT 5 broker such as Mosquitto. Messages are signed; direct messages are forward secret; rooms are sealed with the space passphrase or, when locked, with their own key.
+.PP
+It runs as a GNUstep-style application: the appicon shows unread messages and connection state, the menu holds every action, settings live in ~/GNUstep/Defaults/WMQtt.
+.PP
+The Connect window offers server presets (the WMQtt demo server, the lines of the servers files) and a Create account button for brokers running \fBwmqtt-signup\fR(1). The Connection menu changes the account password or deletes the account; the People menu ignores, unignores and reports people to the moderators; Identity sets your picture; Room adds stickers that \fI:name:\fR in a message shows.
+.PP
+Typed commands start with /; \fB/help\fR lists them. Emoji shortcodes such as \fI:smile:\fR are replaced when sending; \fB/emoji\fR lists them.
+.PP
+The window client is translated with gettext; set LANG (for example es_ES.UTF-8) to use a translation.
+.SH OPTIONS
+.TP
+\fB\-\-version\fR
+Print the version and exit.
+.SH ENVIRONMENT
+.TP
+.B LANG, LC_ALL, LC_MESSAGES
+Language of the window client.
+.TP
+.B WMQTT_LOCAL_PHRASE
+Unlocks keys and history protected with a local passphrase.
+.SH FILES
+.TP
+.I ~/GNUstep/Defaults/WMQtt
+Settings shared with wmqtt-term and wmqtt-dock.
+.TP
+.I ~/GNUstep/Library/WMQtt/
+Identity, keys, history, received files, your own sounds/ and servers.
+.TP
+.I /usr/share/wmqtt/servers
+Server presets: name|host|port|tls|space per line.
+.SH SEE ALSO
+\fBwmqtt-dock\fR(1), \fBwmqtt-term\fR(1), \fBwmqtt-say\fR(1), \fBwmqtt-bot\fR(1), \fBwmqtt-status\fR(1), \fBwmqtt-archive\fR(1), \fBwmqtt-signup\fR(1), \fBwmqtt-admin\fR(1)
+.PP
+https://github.com/lostfile1/wmqtt
+.SH AUTHOR
+lostfile1. MIT license.

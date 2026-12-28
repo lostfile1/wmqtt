@@ -28,6 +28,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <dirent.h>
 
 #define SESSION_EXPIRY (7 * 24 * 3600)
 #define REPLAY_MAX 1000		/* lines replayed per request; a part of a big file is one line */
@@ -94,6 +95,64 @@ typedef struct {
 } Hdr;
 
 static long maxFile = 25L * 1024 * 1024;	/* bigger files are not kept; 0: no files */
+static long keepDays, keepBytes;		/* retention: 0 keeps everything */
+
+/* retention: drop lines older than keepDays, then the oldest until the file is under keepBytes */
+static void pruneFile(const char *path)
+{
+	struct stat st;
+	if (stat(path, &st) || (!keepDays && (!keepBytes || st.st_size <= keepBytes)))
+		return;
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return;
+	char tmp[700];
+	snprintf(tmp, sizeof tmp, "%s.prune", path);
+	FILE *o = fopen(tmp, "w");
+	if (!o) {
+		fclose(f);
+		return;
+	}
+	long cutoff = keepDays ? (long)time(NULL) - keepDays * 86400 : 0;
+	long skip = keepBytes && st.st_size > keepBytes ? st.st_size - keepBytes : 0, seen = 0, dropped = 0;
+	char *line = NULL;
+	size_t cap = 0;
+	ssize_t got;
+	while ((got = getline(&line, &cap, f)) > 0) {
+		seen += got;
+		long ts = !strncmp(line, "v2\t", 3) ? atol(line + 3) : 0;
+		if ((cutoff && ts && ts < cutoff) || seen <= skip) {
+			dropped++;
+			continue;
+		}
+		fwrite(line, 1, (size_t)got, o);
+	}
+	free(line);
+	fclose(f);
+	if (fclose(o) || !dropped) {
+		unlink(tmp);
+		return;
+	}
+	rename(tmp, path);
+	printf("pruned %ld old lines from %s\n", dropped, path);
+	fflush(stdout);
+}
+
+static void pruneAll(void)
+{
+	DIR *d = opendir(dir);
+	struct dirent *e;
+	char path[900];
+	while (d && (e = readdir(d))) {
+		size_t l = strlen(e->d_name);
+		if (l > 4 && !strcmp(e->d_name + l - 4, ".log")) {
+			snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+			pruneFile(path);
+		}
+	}
+	if (d)
+		closedir(d);
+}
 
 static void readHdr(const mosquitto_property *props, Hdr *h)
 {
@@ -326,9 +385,18 @@ int main(int argc, char **argv)
 			snprintf(name, sizeof name, "%s", v), i++;
 		else if (!strcmp(a, "--max-file") && v)
 			maxFile = (long)(atof(v) * 1024 * 1024), i++;
+		else if (!strcmp(a, "--keep-days") && v)
+			keepDays = atol(v), i++;
+		else if (!strcmp(a, "--keep-size") && v)
+			keepBytes = (long)(atof(v) * 1024 * 1024), i++;
+		else if (!strcmp(a, "--version")) {
+			printf("wmqtt-archive 0.8\n");
+			return 0;
+		}
 		else {
 			fprintf(stderr, "usage: wmqtt-archive -s space [-h host] [-p port] [-u user] [-d dir] [-n name] [--tls] [--cafile file]\n"
 				"                     [--max-file MB]   files up to this size are kept (default 25, 0: none)\n"
+				"                     [--keep-days N] [--keep-size MB]   forget lines older than N days, keep each room under MB\n"
 				"       broker password: environment variable WMQTT_PASSWORD\n");
 			return 2;
 		}
@@ -365,6 +433,18 @@ int main(int argc, char **argv)
 	mosquitto_property_free_all(&cp);
 	printf("wmqtt-archive %s: space %s on %s:%d, storing in %s\n", nm, sp, host, port, dir);
 	fflush(stdout);
-	mosquitto_loop_forever(m, -1, 1);
+	pruneAll();
+	time_t lastPrune = time(NULL);
+	for (;;) {
+		int rc = mosquitto_loop(m, 1000, 1);
+		if (rc == MOSQ_ERR_NO_CONN || rc == MOSQ_ERR_CONN_LOST) {
+			sleep(5);
+			mosquitto_reconnect(m);
+		}
+		if (time(NULL) - lastPrune >= 3600) {	/* retention, once an hour */
+			lastPrune = time(NULL);
+			pruneAll();
+		}
+	}
 	return 0;
 }

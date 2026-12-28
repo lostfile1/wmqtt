@@ -1,7 +1,16 @@
 usr/bin/wmqtt-archive
 usr/bin/wmqtt-signup
 usr/bin/wmqtt-admin
+usr/bin/wmqtt-status
+usr/share/man/man1/wmqtt-archive.1
+usr/share/man/man1/wmqtt-signup.1
+usr/share/man/man1/wmqtt-admin.1
+usr/share/man/man1/wmqtt-status.1
+usr/share/wmqtt/tools
 usr/lib/systemd/system/wmqtt-signup.service
 usr/lib/systemd/system/wmqtt-archive@.service
+usr/lib/systemd/system/wmqtt-status@.service
+usr/lib/systemd/system/wmqtt-backup.service
+usr/lib/systemd/system/wmqtt-backup.timer
 usr/share/doc/wmqtt/signup.env.example usr/share/doc/wmqtt-server
 usr/share/doc/wmqtt/archive.env.example usr/share/doc/wmqtt-server

@@ -1,0 +1,72 @@
+.TH WMQTT-ADMIN 1 "December 2026" "wmqtt 0.8" "WMQtt manual"
+.SH NAME
+wmqtt-admin \- manage rooms, bans and moderators of a WMQtt server
+.SH SYNOPSIS
+.B wmqtt-admin
+[\fIconnection options\fR] \fIcommand\fR [\fIarguments\fR]
+.SH DESCRIPTION
+.B wmqtt-admin
+changes the Mosquitto Dynamic Security setup for WMQtt.
+.SH OPTIONS
+.TP
+\fB\-h\fR \fIhost\fR
+Broker host (default localhost).
+.TP
+\fB\-p\fR \fIport\fR
+Broker port (default 1883).
+.TP
+\fB\-u\fR \fIuser\fR
+Broker account name.
+.TP
+\fB\-\-tls\fR
+Use TLS.
+.TP
+\fB\-\-cafile\fR \fIfile\fR
+CA certificate for a broker with a private certificate; implies \fB\-\-tls\fR.
+.TP
+\fB\-\-version\fR
+Print the version and exit.
+.TP
+\fB\-u\fR \fIadmin\fR
+Dynamic Security admin account.
+.SH COMMANDS
+.TP
+\fBprivate\fR|\fBpublic\fR \fIspace room\fR
+Only members may read and send, or everyone again.
+.TP
+\fBannounce\fR|\fBopen\fR \fIspace room\fR
+Only moderators may send, or everyone again.
+.TP
+\fBmember\fR|\fBunmember\fR \fIspace room user\fR
+Membership of a private room.
+.TP
+\fBmod\fR|\fBunmod\fR \fIspace room user\fR
+Moderators of a room.
+.TP
+\fBrooms\fR
+List room rules.
+.TP
+\fBban\fR \fIuser\fR [\fI30m\fR|\fI12h\fR|\fI7d\fR] [\fIreason\fR]
+Disable an account, for good or for a time.
+.TP
+\fBunban\fR \fIuser\fR
+Enable it again.
+.TP
+\fBbans\fR
+List banned accounts.
+.TP
+\fBunban\-expired\fR
+Lift bans whose time is over.
+.TP
+\fBmoderator\fR|\fBunmoderator\fR \fIuser\fR
+Server moderators receive reports.
+.SH ENVIRONMENT
+.TP
+.B WMQTT_ADMIN_PASSWORD
+Admin password.
+.SH SEE ALSO
+\fBwmqtt\fR(1), \fBwmqtt-dock\fR(1), \fBwmqtt-term\fR(1), \fBwmqtt-say\fR(1), \fBwmqtt-bot\fR(1), \fBwmqtt-status\fR(1), \fBwmqtt-archive\fR(1), \fBwmqtt-signup\fR(1)
+.PP
+https://github.com/lostfile1/wmqtt
+.SH AUTHOR
+lostfile1. MIT license.
