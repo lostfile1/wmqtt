@@ -50,7 +50,7 @@
 
 #define SEQ_WILL 2000000000L	/* the Last Will sorts after every live presence of its connection */
 
-enum { SUB_PRESENCE = 1, SUB_META, SUB_TYPING, SUB_INBOX, SUB_ROOMMSG, SUB_PIN, SUB_MOD, SUB_LOCK, SUB_NAME, SUB_PROFILE, SUB_BROKER };
+enum { SUB_PRESENCE = 1, SUB_META, SUB_TYPING, SUB_INBOX, SUB_ROOMMSG, SUB_PIN, SUB_MOD, SUB_LOCK, SUB_NAME, SUB_PROFILE };
 
 WqHooks wq_hooks;
 void (*wq_log)(struct mosquitto *, void *, int, const char *);
@@ -330,7 +330,10 @@ static unsigned char *loadFile(const char *path, size_t *len, int *sealed)
 		free(b);
 		if (!p)
 			return NULL;
-		p = realloc(p, (size_t)pl + 1);
+		unsigned char *grown = realloc(p, (size_t)pl + 1);
+		if (!grown)
+			abort();
+		p = grown;
 		p[pl] = 0;
 		*len = (size_t)pl;
 		return p;
@@ -453,7 +456,10 @@ static int collectKept(Kept **out, char *err, size_t en)
 					continue;
 				if (n == cap) {
 					cap *= 2;
-					k = realloc(k, sizeof *k * (size_t)cap);
+					Kept *grown = realloc(k, sizeof *k * (size_t)cap);
+					if (!grown)
+						abort();
+					k = grown;
 				}
 				snprintf(p, sizeof p, "%s/%s", sd, f->d_name);
 				scopy(k[n].path, sizeof k[0].path, p);
@@ -1281,6 +1287,7 @@ static void holderAdd(char *holders, size_t cap, const char *uid)
 
 /* our own other computers: they get copies of the direct messages we send */
 static Peer selfPeer;
+static void profToPeer(Peer *p);
 
 static int knownVerified(const char *nick, const char *uid)
 {
@@ -1795,7 +1802,6 @@ static void subscribeAll(void)
 	sub(t, 1, MQTT_SUB_OPT_SEND_RETAIN_ALWAYS, SUB_NAME);
 	snprintf(t, sizeof t, "%s/profile/+", base);
 	sub(t, 1, MQTT_SUB_OPT_SEND_RETAIN_ALWAYS, SUB_PROFILE);
-	sub("wmqtt/_broker/names", 1, MQTT_SUB_OPT_SEND_RETAIN_ALWAYS, SUB_BROKER);
 	for (int i = 0; i < nconvs; i++)
 		if (convs[i]->isRoom && convs[i]->joined)
 			subRoom(convs[i], 1);
@@ -2130,7 +2136,7 @@ static time_t lastDropNote;
 static void receiveChunk(Conv *c, const struct mosquitto_message *msg, const mosquitto_property *props, const Hdr *h,
 			 const char *ctx, int trust, int live)
 {
-	char name[64], fid[24], dir[600], fin[720], part[740], got[740], mid[28], size[24], buf[1000];
+	char name[64], fid[24], dir[600], fin[720], part[760], got[760], mid[28], size[24], buf[1000];
 	safeName(name, sizeof name, h->file);
 	level(fid, sizeof fid, h->fid, 0);
 	long expect = h->size;
@@ -2142,8 +2148,11 @@ static void receiveChunk(Conv *c, const struct mosquitto_message *msg, const mos
 	strncat(dir, "/files", sizeof dir - strlen(dir) - 1);
 	mkdir(dir, 0700);
 	snprintf(fin, sizeof fin, "%s/%s-%s", dir, fid, name);
-	snprintf(part, sizeof part, "%s.part", fin);
-	snprintf(got, sizeof got, "%s.got", fin);
+	/* the parts in progress belong to their sender: nobody else's can be written into them */
+	char who[20];
+	level(who, sizeof who, h->uid, 0);
+	snprintf(part, sizeof part, "%s.%s.part", fin, who);
+	snprintf(got, sizeof got, "%s.%s.got", fin, who);
 	snprintf(mid, sizeof mid, "f%s", fid);
 	struct stat st;
 	if (!stat(fin, &st))
@@ -2260,7 +2269,28 @@ static void takeRoomKey(const Hdr *h, const char *text)
 		if (!isxdigit((unsigned char)*p) && *p != ',')
 			*p = ',';
 	RoomKey *old = rkFind(room, epoch);
-	int fresh = !old;
+	int fresh = !old, newest = rkNewest(room);
+	RoomKey *curk = newest ? rkFind(room, newest) : NULL;
+	char ck0[80];
+	snprintf(ck0, sizeof ck0, "#%s", room);
+	if (curk && strcmp(h->uid, myUid) && !holderHas(curk->holders, h->uid)) {
+		/* someone outside the room's current key holders: never let them replace or add a
+		 * generation, or we would seal the room's messages with a key they chose */
+		wq_sys(wq_find(ck0) ? wq_find(ck0) : cur, "Ignored a key for #%s from %s, who does not hold its current key.", room, h->nick);
+		return;
+	}
+	if (old) {	/* the same generation again: only the holders list may change, never the key */
+		unsigned char c1[32];
+		int same = chainAt(old, day > old->day ? day : old->day, c1) && (day < old->day || !memcmp(c1, key, 32));
+		memset(c1, 0, sizeof c1);
+		if (!same && day >= old->day) {
+			wq_sys(wq_find(ck0) ? wq_find(ck0) : cur, "Ignored a different key for #%s generation %d from %s.", room, epoch, h->nick);
+			return;
+		}
+		scopy(old->holders, sizeof old->holders, hold);
+		rkSave();
+		return;
+	}
 	rkStore(room, epoch, day, key, hold);
 	char ck[80];
 	snprintf(ck, sizeof ck, "#%s", room);
@@ -2395,6 +2425,8 @@ static void onPresence(const struct mosquitto_message *msg, const Hdr *h, const 
 		p = &peers[npeers++];
 		memset(p, 0, sizeof *p);
 		scopy(p->uid, sizeof p->uid, uid);
+		if (!self)
+			profToPeer(p);
 	}
 	Device *d = NULL;
 	for (int i = 0; i < p->ndev; i++)
@@ -2523,6 +2555,19 @@ static void onName(const struct mosquitto_message *msg, const Hdr *h, const char
 	lists();
 }
 
+/* Does this broker really keep each account to its own name?  Publish to a name no account
+ * can have (wmqtt-signup refuses user names starting with "wmqtt-"): refused means yes.
+ * Asking the broker itself, rather than believing a message, works on open brokers too. */
+static int probeMid;
+
+static void probeNames(void)
+{
+	char t[200];
+	wq_names_enforced = 0;
+	snprintf(t, sizeof t, "%s/name/wmqtt-probe", base);
+	pubn(t, NULL, 0, 1, 0, idProps(NULL), &probeMid, 0);
+}
+
 static void pubName(void)
 {
 	char t[200];
@@ -2574,6 +2619,23 @@ static void pubProfile(void)
 	pubProfileNow(0);
 }
 
+/* profiles are kept apart from the people list, so a flood of identities that never
+ * show up cannot crowd real people out of it; a person gets theirs once they are seen */
+static struct { char uid[20]; char note[100]; char rooms[400]; } profs[512];
+static int nprofs, profNext;
+
+static void profToPeer(Peer *p)
+{
+	for (int i = 0; i < nprofs; i++)
+		if (!strcmp(profs[i].uid, p->uid)) {
+			scopy(p->note, sizeof p->note, profs[i].note);
+			scopy(p->rooms, sizeof p->rooms, profs[i].rooms);
+		}
+	for (int k = 0; wq_names_enforced && k < nnames; k++)
+		if (!strcmp(names[k].uid, p->uid))
+			scopy(p->account, sizeof p->account, names[k].account);
+}
+
 static void onProfile(const struct mosquitto_message *msg, const Hdr *h, const char *uid, const char *body)
 {
 	char u[20];
@@ -2583,33 +2645,29 @@ static void onProfile(const struct mosquitto_message *msg, const Hdr *h, const c
 	uidOf(h->pk, u);
 	if (strcmp(u, uid) || strcmp(h->uid, uid) || checkSender(h, "profile", "profile", h->rooms, msg->payload, msg->payloadlen, &stale) == TRUST_UNSIGNED)
 		return;
-	Peer *p = wq_peer(uid);
-	if (!p) {
-		if (npeers >= 256)
-			return;
-		p = &peers[npeers++];
-		memset(p, 0, sizeof *p);
-		scopy(p->uid, sizeof p->uid, uid);
-		scopy(p->nick, sizeof p->nick, h->nick);
-		scopy(p->pk, sizeof p->pk, h->pk);
-		scopy(p->xk, sizeof p->xk, h->xk);
-		p->clash = knownCheck(p->nick, p->uid);
+	int k;
+	for (k = 0; k < nprofs && strcmp(profs[k].uid, uid); k++) ;
+	if (k == nprofs) {
+		if (nprofs < 512)
+			nprofs++;
+		else
+			k = profNext++ % 512;	/* full: reuse the oldest slots in turn */
 	}
-	scopy(p->note, sizeof p->note, body + 1);
-	for (char *c = p->note; *c; c++)
+	scopy(profs[k].uid, sizeof profs[0].uid, uid);
+	scopy(profs[k].note, sizeof profs[0].note, body + 1);
+	for (char *c = profs[k].note; *c; c++)
 		if ((unsigned char)*c < 32)
 			*c = ' ';
-	{	/* room names and the commas between them, nothing else */
-		size_t j = 0;
-		for (const char *q = h->rooms; *q && j + 1 < sizeof p->rooms; q++)
-			if (isalnum((unsigned char)*q) || *q == '-' || *q == '_' || *q == ',')
-				p->rooms[j++] = (char)tolower((unsigned char)*q);
-		p->rooms[j] = 0;
+	size_t j = 0;	/* room names and the commas between them, nothing else */
+	for (const char *q = h->rooms; *q && j + 1 < sizeof profs[0].rooms; q++)
+		if (isalnum((unsigned char)*q) || *q == '-' || *q == '_' || *q == ',')
+			profs[k].rooms[j++] = (char)tolower((unsigned char)*q);
+	profs[k].rooms[j] = 0;
+	Peer *p = wq_peer(uid);
+	if (p) {
+		profToPeer(p);
+		lists();
 	}
-	for (int k = 0; wq_names_enforced && k < nnames; k++)
-		if (!strcmp(names[k].uid, p->uid))
-			scopy(p->account, sizeof p->account, names[k].account);
-	lists();
 }
 
 void wq_set_note(const char *text)
@@ -2761,12 +2819,6 @@ static Msg *lastPoll(Conv *c, const char *nick)
 static void on_message(struct mosquitto *mq, void *o, const struct mosquitto_message *msg, const mosquitto_property *props)
 {
 	(void)mq; (void)o;
-	if (!strcmp(msg->topic, "wmqtt/_broker/names")) {	/* only wmqtt-signup may publish this */
-		wq_names_enforced = msg->payloadlen == 8 && !memcmp(msg->payload, "enforced", 8);
-		accountsToPeers();
-		lists();
-		return;
-	}
 	size_t bl = strlen(base);
 	if (strncmp(msg->topic, base, bl) || msg->topic[bl] != '/')
 		return;
@@ -2852,6 +2904,10 @@ static void on_message(struct mosquitto *mq, void *o, const struct mosquitto_mes
 		if (!c || !msg->payloadlen || ep <= c->lockEpoch ||
 		    checkSender(&h, "lock", c->key, "", msg->payload, msg->payloadlen, &stale) == TRUST_UNSIGNED)
 			break;
+		int held = rkNewest(c->name);
+		RoomKey *hk = held ? rkFind(c->name, held) : NULL;
+		if (hk && strcmp(h.uid, myUid) && !holderHas(hk->holders, h.uid))
+			break;	/* only a key holder may announce a new key */
 		int first = !c->lockEpoch;
 		c->lockEpoch = ep;
 		if (!msg->retain && c->joined)
@@ -3008,6 +3064,7 @@ static void on_connect(struct mosquitto *m, void *o, int rc, int flags, const mo
 	if (!resumed || !subsDone)
 		subscribeAll();
 	publishPresence(myStatus);
+	probeNames();
 	pubName();
 	pubProfile();
 	for (int i = 0; i < nconvs; i++)
@@ -3040,12 +3097,20 @@ static void on_disconnect(struct mosquitto *m, void *o, int rc, const mosquitto_
 
 static int refusedNote;
 static int uploadAcked(int mid);
+static void accountsToPeers(void);
 
 static void on_publish(struct mosquitto *m, void *o, int mid, int reason, const mosquitto_property *props)
 {
 	(void)m; (void)o; (void)props;
-	if (mid == stopMid)
+	if (mid && mid == stopMid)
 		stopAcked = 1;
+	if (mid && mid == probeMid) {	/* the answer to probeNames */
+		probeMid = 0;
+		wq_names_enforced = reason == MQTT_RC_NOT_AUTHORIZED;
+		accountsToPeers();
+		lists();
+		return;
+	}
 	if (uploadAcked(mid)) {
 		if (reason >= 128 && refusedNote++ < 3)
 			wq_sys(cur, "The broker refused part of a file: %s.", mosquitto_reason_string(reason));
@@ -3980,9 +4045,7 @@ static int lockCommand(Conv *c, const char *cmd, char *arg)
 		scopy(hold, sizeof hold, k->holders);
 		holderAdd(hold, sizeof hold, p->uid);
 		k = rkStore(c->name, ep, k->day, k->key, hold);
-		int sent = giveKeyAll(c, k, missed, sizeof missed);
-		if (!giveKey(c, k, p->uid) && !strstr(missed, p->nick))
-			wq_sys(c, "Could not send the key to %s yet (none of their computers has been seen).", p->nick);
+		int sent = giveKeyAll(c, k, missed, sizeof missed);	/* the new holder included */
 		wq_sys(c, "Gave %s the key to #%s%s%s.", p->nick, c->name, sent > 1 ? " and told the other key holders" : "",
 		       *missed ? "; could not reach " : "");
 		if (*missed)

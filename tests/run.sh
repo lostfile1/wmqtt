@@ -312,6 +312,17 @@ check "!say answers in words where Zack is not installed" "waitfor $T/carol.out 
 fi
 check "nothing outside the scripts folder can be run"     "! grep -q 'ran \.\.' $T/bot.log"
 
+echo "== attacks that must fail"
+WMQTT_PASSWORD=pw-alice-123 stdbuf -oL $BIN/wmqtt-say -p $P -u alice --dir $T/id-alice2 -n alice -r vault --listen --raw --for 6 > $T/alice2w.out 2>&1 & PIDS+=($!)
+sleep 1.5
+SAY eve -r vault --cmd "/rekey" > $T/everekey.out 2>&1
+check "someone left out cannot push a new room key"       "waitfor $T/alice2w.out '^sys.*Ignored a key for #vault from eve' 5 && ! grep -qP '^vault\t3\t' $T/id-alice2/Library/WMQtt/lobby/roomkeys"
+check "and the room keeps its real key"                   "SAY alice -r vault --cmd /holders 2>/dev/null | grep -q 'generation 2)' && ! grep -qP '^vault\t3\t' $T/id-alice/Library/WMQtt/lobby/roomkeys"
+for i in 1 2 3 4; do SAY alice -r general "!remind 30s number $i" > /dev/null 2>&1; done
+check "one person cannot fill the bot's job slots"        "waitfor $T/carol.out '^msg\t#general\tbotty\tok\t.*alice, you already have 3 things running' 6"
+SAY bob -r general "!rss add https://example.org/feed" > /dev/null 2>&1
+check "only verified people change what the bot fetches"  "waitfor $T/carol.out '^msg\t#general\tbotty\tok\t.*Only verified people can change the feeds' 6"
+
 echo "== presence"
 check "--who shows who is online"                         "SAY eve --who -r general 2>/dev/null | grep -qx 'bob'"
 
@@ -336,6 +347,8 @@ stdbuf -oL $BIN/wmqtt-say -p $PB --dir $T/id-frank -n frank -r general --listen 
 sleep 2
 SAY alice -r general "and back the other way" > /dev/null 2>&1
 check "and the other way round"                           "waitfor $T/frank.out '^msg\t#general\talice\tok\t\w+\t\tand back the other way' 6"
+WMQTT_PASSWORD=x $BIN/wmqtt-say -p $PB -u frank --dir $T/id-frank2 -n frank -r general --claim-name --listen --for 2 > /dev/null 2>&1
+check "on a broker without rules, names are not vouched for" "! $BIN/wmqtt-say -p $PB --dir $T/id-fresh2 -n fresh2 -r general --cmd '/whois frank' 2>/dev/null | grep -q account"
 
 echo
 echo "$PASS passed, $FAIL failed"

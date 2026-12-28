@@ -1,9 +1,14 @@
 #!/bin/sh
 # !rss add URL   !rss remove URL   !rss list   !rss   (new items from the feeds now)
-# every-30m-rss checks on its own.  Needs curl.
+# every-30m-rss checks on its own.  Needs curl.  Adding and removing feeds needs a verified name.
 feeds="$WMQTT_BOT_STATE/feeds"
 seen="$WMQTT_BOT_STATE/seen"
 touch "$feeds" "$seen"
+case "$1" in
+add|remove)
+	# changing what the bot fetches: only people who are verified or whose name the broker vouches for
+	[ "$WMQTT_VERIFIED" = 1 ] || { echo "Only verified people can change the feeds."; exit 0; }
+esac
 case "$1" in
 add)
 	case "$2" in http://*|https://*) ;; *) echo "Use it like: !rss add https://example.org/feed.xml"; exit 0;; esac

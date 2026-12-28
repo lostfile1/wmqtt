@@ -30,7 +30,7 @@ Zack voice).
 
 Tested with Window Maker 0.96 and Mosquitto 2.0.18 over plain TCP and TLS,
 with and without broker accounts, and across two bridged brokers.
-`make test` runs 90 end-to-end checks, and GitHub Actions runs them on every push.
+`make test` runs 95 end-to-end checks, and GitHub Actions runs them on every push.
 
 **0.7 talks to 0.6**, with two exceptions: locked rooms (0.7 keys move forward
 every day, so lock rooms again once everyone has 0.7), and polls, which 0.6
@@ -206,7 +206,11 @@ way back if you forget it. Remove it the same way (`--unprotect`).
 
 On a server set up with `wmqtt-signup --setup`, each account may publish one
 thing no other account can: its own name, `B/name/<account>`, saying which key
-it uses. Clients publish it when they log in. From then on a name that belongs
+it uses. Clients publish it when they log in. Whether a broker really enforces
+this, each client finds out for itself: it tries to publish to a name no
+account can have, and only if the broker refuses does it believe name
+bindings. On a broker without such rules they are ignored, so nobody can fake
+them there. From then on a name that belongs
 to an account belongs to that account's key for everyone, also for people who
 never saw it before: someone else using that name is shown as "[name registered
 to someone else]", even to newcomers. People whose name the broker vouches for
@@ -295,7 +299,8 @@ its argument. Each line the program prints is posted back as it comes, so a
 script can take its time (`!remind 10m tea` sleeps, then answers). Programs run
 directly, never through a shell; only programs in the folder can run, and
 only signed messages from people whose name checks out start anything.
-`--only alice,bob` limits who may use it.
+`--only alice,bob` limits who may use it, and one person can have at most three
+things running at once.
 
 Lines that start with `@reply` answer the message that asked, `@file path` and
 `@voice path` send a file or voice note, `@status text` sets the bot's status
@@ -313,7 +318,7 @@ examples installed in `/usr/share/wmqtt/bots`:
 | `remind` | `!remind 10m tea is ready` (s, m or h, up to a day) |
 | `say` | `!say hello` answers with a voice note in the [Zack](https://github.com/lostfile1/zack) voice (`VOICE=elf` and so on) |
 | `time`, `uptime` | the bot machine's time, uptime and load |
-| `rss` | `!rss add URL`, `!rss list`, `!rss`; `every-30m-rss` posts new items |
+| `rss` | `!rss add URL` (verified people only), `!rss list`, `!rss`; `every-30m-rss` posts new items |
 | `every-10m-disk` | warns once when a disk is over 90% full (`DISK_LIMIT`), and when it is back |
 
 Copy the folder to `~/.wmqtt-bot/bots` to change or add scripts; any language
@@ -371,7 +376,6 @@ one broker.
 | `B/room/<room>/lock` | 1 | yes | the generation of a locked room's key |
 | `B/profile/<uid>` | 1 | yes | status text and the public rooms someone is in, signed |
 | `B/name/<account>` | 1 | yes | the key an account uses; only that account may publish it |
-| `wmqtt/_broker/names` | 1 | yes | "enforced", from `wmqtt-signup`: this broker vouches for names |
 | `B/room/<room>/typing/<uid>` | 0 | no | typing notices |
 | `B/user/<uid>/dm` | 2 | no | direct messages, their edits and reactions, room keys, and copies of what you sent from another computer |
 | `B/user/<uid>/ack` | 1 | no | delivery receipts |
@@ -437,7 +441,9 @@ another computer makes a passphrase-protected copy).
   the space needs the same passphrase; a wrong one shows `[encrypted with a
   different passphrase]`. It is kept in memory only.
 - **Locked rooms** have a random key per generation, handed out inside
-  forward-secret direct messages. A new generation leaves out whoever you
+  forward-secret direct messages. Once you hold a room's key, a newer one is
+  accepted only from someone who holds the current one, so a person who was
+  left out (or never in) can't slip you a key of their own. A new generation leaves out whoever you
   name, so they can't read what follows. Within a generation the key moves
   forward every day (each day's key is a hash of the day before, and messages
   are sealed with a key made from it), and days older than eight are

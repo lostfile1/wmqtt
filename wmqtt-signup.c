@@ -252,8 +252,6 @@ static void on_connect(struct mosquitto *m, void *o, int rc, int flags, const mo
 	mosquitto_subscribe_v5(m, NULL, CONTROL "/response", 1, 0, NULL);
 	if (!setupMode) {
 		mosquitto_subscribe_v5(m, NULL, REQ_TOPIC, 1, 0, NULL);
-		/* tells clients that this broker lets each account publish only its own name */
-		mosquitto_publish_v5(m, NULL, "wmqtt/_broker/names", 8, "enforced", 1, true, NULL);
 		printf("wmqtt-signup ready: %s registration, at most %d accounts a minute\n",
 		       invite ? "invite-only" : "open", ratePerMin);
 		fflush(stdout);
@@ -284,7 +282,7 @@ static void setupRest(struct mosquitto *m, const char *listing)
 		}
 		q = b + 1;
 	}
-	setupLeft += 10;
+	setupLeft += 9;
 	control(m, "{\"commands\":[{\"command\":\"createRole\",\"rolename\":\"" ROLE_CHAT "\",\"acls\":["
 		"{\"acltype\":\"publishClientSend\",\"topic\":\"wmqtt/#\",\"allow\":true},"
 		"{\"acltype\":\"subscribePattern\",\"topic\":\"wmqtt/#\",\"allow\":true}]}]}");
@@ -295,12 +293,10 @@ static void setupRest(struct mosquitto *m, const char *listing)
 	 * added separately so running --setup again also upgrades an older setup */
 	control(m, "{\"commands\":[{\"command\":\"addRoleACL\",\"rolename\":\"" ROLE_CHAT "\",\"acltype\":\"publishClientSend\","
 		"\"topic\":\"wmqtt/+/room/+/mod\",\"allow\":false,\"priority\":5}]}");
-	/* names: each account may publish only wmqtt/<space>/name/<its own user name>, and only
-	 * this service may say so on wmqtt/_broker/ (%u is the logged-in user name) */
+	/* names: nobody publishes under wmqtt/<space>/name/, except each account its own name
+	 * (one role per account, below; on Mosquitto 2.1 the %u rule does the same) */
 	control(m, "{\"commands\":[{\"command\":\"addRoleACL\",\"rolename\":\"" ROLE_CHAT "\",\"acltype\":\"publishClientSend\","
-		"\"topic\":\"wmqtt/+/name/#\",\"allow\":false,\"priority\":5},"
-		"{\"command\":\"addRoleACL\",\"rolename\":\"" ROLE_CHAT "\",\"acltype\":\"publishClientSend\","
-		"\"topic\":\"wmqtt/_broker/#\",\"allow\":false,\"priority\":5}]}");
+		"\"topic\":\"wmqtt/+/name/#\",\"allow\":false,\"priority\":5}]}");
 	control(m, "{\"commands\":[{\"command\":\"addRoleACL\",\"rolename\":\"" ROLE_CHAT "\",\"acltype\":\"publishClientSend\","
 		"\"topic\":\"wmqtt/+/name/%u\",\"allow\":true,\"priority\":6}]}");
 	control(m, "{\"commands\":[{\"command\":\"createRole\",\"rolename\":\"" ROLE_GUEST "\",\"acls\":["
@@ -309,8 +305,6 @@ static void setupRest(struct mosquitto *m, const char *listing)
 	control(m, "{\"commands\":[{\"command\":\"createRole\",\"rolename\":\"" ROLE_SERVICE "\",\"acls\":["
 		"{\"acltype\":\"subscribePattern\",\"topic\":\"" REQ_TOPIC "\",\"allow\":true},"
 		"{\"acltype\":\"publishClientSend\",\"topic\":\"" REPLY_PREFIX "#\",\"allow\":true}]}]}");
-	control(m, "{\"commands\":[{\"command\":\"addRoleACL\",\"rolename\":\"" ROLE_SERVICE "\",\"acltype\":\"publishClientSend\","
-		"\"topic\":\"wmqtt/_broker/#\",\"allow\":true,\"priority\":6}]}");
 	control(m, "{\"commands\":[{\"command\":\"createGroup\",\"groupname\":\"" GROUP_GUEST "\",\"roles\":[{\"rolename\":\"" ROLE_GUEST "\"}]},"
 		"{\"command\":\"setAnonymousGroup\",\"groupname\":\"" GROUP_GUEST "\"}]}");
 	snprintf(json, sizeof json, "{\"commands\":[{\"command\":\"addClientRole\",\"username\":\"%s\",\"rolename\":\"" ROLE_SERVICE "\"}]}", admin);

@@ -44,11 +44,12 @@
 #endif
 
 #define MAXJOBS 16
+#define PER_PERSON 3		/* running jobs one person may have at once */
 
 typedef struct {
 	pid_t pid;
 	int fd;
-	char convKey[80], askMid[24], name[40], buf[4096];
+	char convKey[80], askMid[24], name[40], uid[20], buf[4096];
 	size_t len;
 	time_t deadline;
 	int lines;
@@ -118,12 +119,19 @@ static void post(Job *j, const char *line)
 static void start(Conv *c, const char *name, const char *args, const Msg *m, int verified)
 {
 	char path[700], state[700];
-	int slot = -1;
-	for (int i = 0; i < MAXJOBS; i++)
-		if (!jobs[i].pid) {
+	int slot = -1, theirs = 0;
+	for (int i = 0; i < MAXJOBS; i++) {
+		if (!jobs[i].pid && slot < 0)
 			slot = i;
-			break;
-		}
+		if (jobs[i].pid && m && !strcmp(jobs[i].uid, m->uid))
+			theirs++;
+	}
+	if (m && theirs >= PER_PERSON) {
+		char note[120];
+		snprintf(note, sizeof note, "%s, you already have %d things running; wait for one to finish.", m->nick, theirs);
+		wq_say(c, note, 0);
+		return;
+	}
 	if (slot < 0) {
 		wq_say(c, "Busy right now, try again in a moment.", 0);
 		return;
@@ -175,6 +183,7 @@ static void start(Conv *c, const char *name, const char *args, const Msg *m, int
 	scopy(j->convKey, sizeof j->convKey, c->key);
 	scopy(j->askMid, sizeof j->askMid, m ? m->mid : "");
 	scopy(j->name, sizeof j->name, name);
+	scopy(j->uid, sizeof j->uid, m ? m->uid : "");
 	printf("ran %s for %s in %s%s\n", name, m ? m->nick : "the timer", c->isRoom ? "#" : "@", c->name);
 	fflush(stdout);
 }
