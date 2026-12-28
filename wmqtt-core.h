@@ -102,7 +102,8 @@ extern void (*wq_log)(struct mosquitto *, void *, int, const char *);	/* raw MQT
 
 /* state the clients read (and set where noted) */
 extern char myNick[40], myUid[20], myPk[65], base[96], cfgSpace[40], cfgPhrase[128];
-extern int myStatus, haveSpaceKey, connState, wantConn;	/* connState: 0 offline, 1 connecting, 2 connected */
+extern int myStatus, haveSpaceKey, connState, wantConn;
+int wq_no_access(void);	/* 1 when the broker refuses this account the whole space */	/* connState: 0 offline, 1 connecting, 2 connected */
 extern char statusExtra[96];
 extern int wq_keep_history;	/* write and read local history files (default 1) */
 extern int wq_want_history;	/* ask archive services for missed room history (default 1) */

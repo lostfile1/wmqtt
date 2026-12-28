@@ -507,7 +507,8 @@ static void updateHeader(void)
 static void updateStatus(void)
 {
 	char s[400];
-	const char *st = connState == 2 ? "Connected" : connState == 1 ? "Connecting" : wantConn ? "Offline" : "Not connected";
+	const char *st = connState == 2 ? (wq_no_access() ? "Connected, but not allowed to chat" : "Connected") :
+		connState == 1 ? "Connecting" : wantConn ? "Offline" : "Not connected";
 	if (mosq || wantConn)
 		snprintf(s, sizeof s, " %s  %s:%d%s  space %s  as %s%s%s%s", st, cfgHost, cfgPort, cfgTLS ? " (TLS)" : "",
 			 cfgSpace, myNick, myStatus == ST_AWAY ? " (away)" : "", *statusExtra ? "  -  " : "", statusExtra);

@@ -85,6 +85,7 @@ static long now_(void)
 	return (long)time(NULL) + clockOffset;
 }
 static int nSubMids;
+static int spaceSubMid, noAccess, refusalsNoted;	/* the broker refuses this account the whole space */
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -823,6 +824,11 @@ Conv *wq_dm(const char *uid, const char *nick)
 	return c;
 }
 
+int wq_no_access(void)
+{
+	return noAccess;
+}
+
 int totalUnread(void)
 {
 	int n = 0;
@@ -990,7 +996,8 @@ static void subscribeAll(void)
 {
 	char t[200];
 	snprintf(t, sizeof t, "%s/presence/+", base);
-	sub(t, 1, MQTT_SUB_OPT_SEND_RETAIN_ALWAYS, SUB_PRESENCE);
+	spaceSubMid = sub(t, 1, MQTT_SUB_OPT_SEND_RETAIN_ALWAYS, SUB_PRESENCE);
+	noAccess = refusalsNoted = 0;
 	snprintf(t, sizeof t, "%s/room/+/meta", base);
 	sub(t, 1, MQTT_SUB_OPT_SEND_RETAIN_ALWAYS, SUB_META);
 	snprintf(t, sizeof t, "%s/user/%s/#", base, myUid);
@@ -1554,7 +1561,11 @@ static void on_connect(struct mosquitto *m, void *o, int rc, int flags, const mo
 {
 	(void)m; (void)o;
 	if (rc) {
-		snprintf(statusExtra, sizeof statusExtra, "refused: %s", mosquitto_reason_string(rc));
+		if (rc == MQTT_RC_NOT_AUTHORIZED || rc == MQTT_RC_BAD_USERNAME_OR_PASSWORD)
+			snprintf(statusExtra, sizeof statusExtra, *conn.user ? "refused: wrong user name or password"
+				 : "refused: this broker needs a user name and password");
+		else
+			snprintf(statusExtra, sizeof statusExtra, "refused: %s", mosquitto_reason_string(rc));
 		connState = 0;
 		if (rc == MQTT_RC_NOT_AUTHORIZED || rc == MQTT_RC_BAD_USERNAME_OR_PASSWORD)
 			wantConn = 0;	/* retrying the same login will not help */
@@ -1632,13 +1643,25 @@ static void on_publish(struct mosquitto *m, void *o, int mid, int reason, const 
 			}
 		}
 	}
-	if (reason >= 128 && reason != MQTT_RC_NO_MATCHING_SUBSCRIBERS)
+	if (reason >= 128 && reason != MQTT_RC_NO_MATCHING_SUBSCRIBERS && !noAccess && refusalsNoted++ < 3)
 		wq_sys(cur, "The broker refused that: %s.", mosquitto_reason_string(reason));
 }
 
 static void on_subscribe(struct mosquitto *m, void *o, int mid, int n, const int *granted, const mosquitto_property *props)
 {
 	(void)m; (void)o; (void)props;
+	if (mid == spaceSubMid && (n < 1 || granted[0] >= 128)) {
+		noAccess = 1;
+		if (!*conn.user)
+			wq_sys(cur, "This broker does not let guests chat: you need an account. In the Connect panel fill in a user name "
+			       "and password and press Create account... (or ask the broker's admin for one), then connect with them.");
+		else
+			wq_sys(cur, "The account \"%s\" may log in but is not allowed to chat in the space \"%s\". Accounts made with "
+			       "Create account... get that right. For an account made by hand, the admin runs: "
+			       "mosquitto_ctrl -u admin dynsec addClientRole %s wmqtt-chat", conn.user, cfgSpace, conn.user);
+		status();
+		return;
+	}
 	for (int i = 0; i < 64 && i < nSubMids; i++) {
 		if (subMids[i].mid != mid || !*subMids[i].key)
 			continue;
@@ -1647,6 +1670,8 @@ static void on_subscribe(struct mosquitto *m, void *o, int mid, int n, const int
 		if (!c)
 			return;
 		int deny = n < 1 || granted[0] >= 128;
+		if (noAccess)	/* not a private room: the whole space is closed to this account */
+			return;
 		if (deny && !c->denied)
 			wq_sys(c, "#%s is a private room and you are not a member. An admin can add you with wmqtt-admin.", c->name);
 		c->denied = deny;

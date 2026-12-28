@@ -297,6 +297,12 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	run(0.3, NULL);	/* subscription answers: private rooms */
+	if (wq_no_access()) {
+		fprintf(stderr, "wmqtt-say: %s\n", user ? "this account may log in but is not allowed to chat in this space (it needs the wmqtt-chat role)"
+			: "this broker needs an account: use --signup, or -u with WMQTT_PASSWORD");
+		wq_stop(0);
+		return 3;
+	}
 	if (c && c->denied) {
 		fprintf(stderr, "wmqtt-say: #%s is private and this account is not a member\n", c->name);
 		wq_stop(0);
