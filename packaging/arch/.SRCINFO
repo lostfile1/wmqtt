@@ -1,0 +1,34 @@
+pkgbase = wmqtt
+	pkgdesc = MQTT 5 chat for the Window Maker desktop
+	pkgver = 0.6
+	pkgrel = 1
+	url = https://github.com/lostfile1/wmqtt
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	makedepends = git
+	makedepends = pkgconf
+	makedepends = mosquitto
+	makedepends = openssl
+	makedepends = windowmaker
+	makedepends = libx11
+	makedepends = ncurses
+	source = wmqtt::git+https://github.com/lostfile1/wmqtt.git#tag=v0.6
+	sha256sums = SKIP
+
+pkgname = wmqtt
+	pkgdesc = MQTT 5 chat for the Window Maker desktop: window client, terminal client and wmqtt-say
+	depends = mosquitto
+	depends = openssl
+	depends = windowmaker
+	depends = libx11
+	depends = ncurses
+	optdepends = libpulse: paplay for sound effects
+	optdepends = pipewire: pw-play for sound effects
+	optdepends = alsa-utils: aplay for sound effects
+	optdepends = libnotify: desktop notifications
+	optdepends = zack: speaking lines aloud (github.com/lostfile1/zack)
+
+pkgname = wmqtt-server
+	pkgdesc = Services for running a WMQtt chat server: archive, sign-up and room administration
+	depends = mosquitto

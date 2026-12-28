@@ -1,0 +1,20 @@
+wmqtt-server for Debian
+=======================
+
+The services are installed but not enabled.
+
+Sign-up service:
+
+    sudo mkdir -p /etc/wmqtt
+    sudo cp /usr/share/doc/wmqtt-server/signup.env.example /etc/wmqtt/signup.env
+    sudo chmod 600 /etc/wmqtt/signup.env      # then set the admin password
+    WMQTT_ADMIN_PASSWORD=... wmqtt-signup --setup   # once, creates the roles
+    sudo systemctl enable --now wmqtt-signup
+
+Archive, one per space (here "lobby"):
+
+    sudo cp /usr/share/doc/wmqtt-server/archive.env.example /etc/wmqtt/archive.env
+    sudo chmod 600 /etc/wmqtt/archive.env     # the archive account's password
+    sudo systemctl enable --now wmqtt-archive@lobby
+
+History is kept in /var/lib/wmqtt-archive/<space>.

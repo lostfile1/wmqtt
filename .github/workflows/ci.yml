@@ -1,0 +1,41 @@
+name: build and test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: install build tools and Mosquitto
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config \
+            libmosquitto-dev mosquitto mosquitto-clients libssl-dev openssl \
+            libwings-dev libwraster-dev libwmaker-dev libx11-dev libncurses-dev
+          sudo systemctl stop mosquitto || true
+      - name: build
+        run: make -j2
+      - name: end-to-end tests
+        run: make test
+
+  debian:
+    runs-on: ubuntu-24.04
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential debhelper pkg-config \
+            libmosquitto-dev libssl-dev libwings-dev libwraster-dev libwmaker-dev libx11-dev libncurses-dev
+      - name: build the packages
+        run: |
+          dpkg-buildpackage -us -uc -b
+          mkdir -p dist && mv ../*.deb dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debian-packages
+          path: dist/*.deb

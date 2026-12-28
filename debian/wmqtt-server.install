@@ -1,0 +1,7 @@
+usr/bin/wmqtt-archive
+usr/bin/wmqtt-signup
+usr/bin/wmqtt-admin
+usr/lib/systemd/system/wmqtt-signup.service
+usr/lib/systemd/system/wmqtt-archive@.service
+usr/share/doc/wmqtt/signup.env.example usr/share/doc/wmqtt-server
+usr/share/doc/wmqtt/archive.env.example usr/share/doc/wmqtt-server

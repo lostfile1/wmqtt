@@ -1,0 +1,35 @@
+Source: wmqtt
+Section: net
+Priority: optional
+Maintainer: lostfile1 <lostfile1@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), pkg-config, libmosquitto-dev, libssl-dev,
+ libwings-dev, libwraster-dev, libwmaker-dev, libx11-dev, libncurses-dev
+Standards-Version: 4.6.2
+Homepage: https://github.com/lostfile1/wmqtt
+Rules-Requires-Root: no
+
+Package: wmqtt
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Recommends: wmaker, pulseaudio-utils | pipewire-bin | alsa-utils, libnotify-bin
+Description: MQTT 5 chat for the Window Maker desktop
+ WMQtt is a chat system built on MQTT 5: rooms, direct messages, files and
+ presence, all through a Mosquitto broker. Messages are signed, rooms are
+ encrypted with a passphrase or a key of their own, and direct messages are
+ forward secret.
+ .
+ This package has the Window Maker client (wmqtt), a terminal client
+ (wmqtt-term) and a command line tool for scripts and bots (wmqtt-say).
+
+Package: wmqtt-server
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Recommends: mosquitto
+Description: services for running a WMQtt chat server
+ Programs to run next to a Mosquitto broker for WMQtt: an archive that keeps
+ history and files for people who were away (wmqtt-archive), a sign-up
+ service that lets people create their own accounts (wmqtt-signup) and a
+ tool for private, read-only and moderated rooms (wmqtt-admin).
+ .
+ systemd units are included but not enabled: see
+ /usr/share/doc/wmqtt-server/README.Debian.

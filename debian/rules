@@ -1,0 +1,15 @@
+#!/usr/bin/make -f
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+%:
+	dh $@
+
+override_dh_auto_install:
+	$(MAKE) install install-services DESTDIR=$(CURDIR)/debian/tmp PREFIX=/usr SYSTEMDDIR=/usr/lib/systemd/system
+
+# the end-to-end tests start brokers on local ports: run them with "make test"
+override_dh_auto_test:
+
+# the services need a password file first, so they are installed but not started
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start

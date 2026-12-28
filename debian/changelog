@@ -1,0 +1,7 @@
+wmqtt (0.6) unstable; urgency=medium
+
+  * Several computers per identity, safety codes, locked rooms with their own
+    keys, files up to 100 MB, pictures in the conversation, sound effects,
+    desktop notifications, systemd units.
+
+ -- lostfile1 <lostfile1@users.noreply.github.com>  Sun, 27 Dec 2026 21:20:04 -0500

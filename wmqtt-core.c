@@ -2,7 +2,8 @@
  * wmqtt-core: protocol, crypto and message model shared by the WMQtt programs.
  *
  * Topic tree (B = wmqtt/<space>):
- *   B/presence/<uid>             retained status, cleared by the Last Will
+ *   B/presence/<uid>/<computer>  retained status of one computer, cleared by its Last Will
+ *   B/room/<r>/lock              retained generation of a locked room's key
  *   B/room/<room>/meta           retained room topic line (also room discovery)
  *   B/room/<room>/pin            retained pinned message
  *   B/room/<room>/msg            chat messages and edits, deletions, reactions; QoS 1
@@ -22,9 +23,11 @@
  *   operation and the payload as it travels, so it cannot be moved or replayed
  *   later without being noticed.
  *   Rooms: AES-256-GCM with a key derived from the space passphrase.
- *   Direct messages: each message uses a fresh X25519 key against the
- *   recipient's current prekey.  Prekeys rotate daily and are destroyed after
- *   eight days, so a stolen identity key cannot open older direct messages.
+ *   Locked rooms: a random key per generation, handed out in direct messages.
+ *   Direct messages: a fresh content key, sealed for each of the recipient's
+ *   computers with a fresh X25519 key against that computer's current prekey.
+ *   Prekeys rotate daily and are destroyed after eight days, so a stolen
+ *   identity key cannot open older direct messages.
  */
 #define _GNU_SOURCE
 #include "wmqtt-core.h"

@@ -47,7 +47,16 @@ install: all
 	install -Dm644 wmqtt.xpm $(DESTDIR)$(PREFIX)/share/pixmaps/wmqtt.xpm
 	for s in sounds/*.wav; do install -Dm644 $$s $(DESTDIR)$(PREFIX)/share/wmqtt/$$s; done
 
-clean:
-	rm -f $(PROGRAMS) *.o
+# systemd units for the services (the Debian and Arch packages do this too)
+SYSTEMDDIR ?= $(PREFIX)/lib/systemd/system
+install-services: wmqtt-signup wmqtt-archive
+	for u in wmqtt-signup.service wmqtt-archive@.service; do \
+		sed 's|@BINDIR@|$(PREFIX)/bin|g' packaging/systemd/$$u.in > $$u.tmp && \
+		install -Dm644 $$u.tmp $(DESTDIR)$(SYSTEMDDIR)/$$u && rm -f $$u.tmp; done
+	install -Dm644 packaging/systemd/signup.env.example $(DESTDIR)$(PREFIX)/share/doc/wmqtt/signup.env.example
+	install -Dm644 packaging/systemd/archive.env.example $(DESTDIR)$(PREFIX)/share/doc/wmqtt/archive.env.example
 
-.PHONY: all test install clean
+clean:
+	rm -f $(PROGRAMS) *.o *.tmp
+
+.PHONY: all test install install-services clean

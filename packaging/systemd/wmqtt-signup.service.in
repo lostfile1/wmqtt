@@ -1,0 +1,30 @@
+[Unit]
+Description=WMQtt sign-up service (lets people create their own broker accounts)
+Documentation=https://github.com/lostfile1/wmqtt
+After=network-online.target mosquitto.service
+Wants=network-online.target
+
+[Service]
+# Put WMQTT_ADMIN_PASSWORD (and optionally WMQTT_INVITE and WMQTT_SIGNUP_ARGS,
+# for example "-h broker.example.org -p 8883 --tls") in this file, mode 0600.
+EnvironmentFile=/etc/wmqtt/signup.env
+ExecStart=@BINDIR@/wmqtt-signup $WMQTT_SIGNUP_ARGS
+Restart=on-failure
+RestartSec=5
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

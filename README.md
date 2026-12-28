@@ -3,10 +3,14 @@
 An MQTT 5 chat system for the Window Maker desktop, written in C with WINGs
 (Window Maker's own toolkit), libmosquitto and OpenSSL.
 
-Messages are signed and timestamped, nicknames are verified, direct messages
-are end-to-end encrypted with forward secrecy, and rooms can be encrypted with
-a shared passphrase. People can edit, delete, reply to and react to messages,
-and rooms can be private, read-only or moderated.
+Messages are signed and timestamped, nicknames are verified (and can be
+checked in person with safety codes), direct messages are end-to-end encrypted
+with forward secrecy, and rooms can be encrypted with a shared passphrase or
+locked with a key of their own that changes when someone is left out. One
+identity can be used on several computers at once. People can edit, delete,
+reply to and react to messages, send files up to 100 MB, see pictures right in
+the conversation, and rooms can be private, read-only or moderated. The window
+client has sound effects and desktop notifications.
 
 | Program | What it is |
 |---|---|
@@ -19,13 +23,14 @@ and rooms can be private, read-only or moderated.
 
 Tested with Window Maker 0.96 and Mosquitto 2.0.18 over plain TCP and TLS,
 with and without broker accounts, and across two bridged brokers.
-`make test` runs 39 end-to-end checks.
+`make test` runs 67 end-to-end checks, and GitHub Actions runs them on every push.
 
-**0.5 does not talk to 0.4.** The signature format changed (it now covers a
-timestamp and the operation) and direct messages use the new forward-secret
-scheme, so everyone in a space needs to upgrade together. 0.4 messages show
-as `[sent by a different WMQtt version]`, and archive history from 0.4 is not
-replayed. Your identity, nicknames book and local history carry over.
+**0.6 does not talk to 0.5.** Presence moved to one topic per computer
+(`B/presence/<uid>/<computer>`) and direct messages are now sealed for each
+of the recipient's computers, so everyone in a space needs to upgrade
+together. 0.5 direct messages show as `[sent by a different WMQtt version]`.
+Room messages, your identity, nickname book, local history and the archive's
+history carry over.
 
 ## Build
 
@@ -39,6 +44,17 @@ Debian / Ubuntu:
 Without X: `make wmqtt-term wmqtt-say` needs only libmosquitto, OpenSSL and
 ncurses. The services (`make wmqtt-archive wmqtt-signup wmqtt-admin`) need
 only libmosquitto.
+
+Packages:
+
+- **Debian / Ubuntu**: `dpkg-buildpackage -us -uc -b` makes `wmqtt` (the
+  clients) and `wmqtt-server` (archive, sign-up, admin and their systemd
+  units). GitHub Actions builds them too: see the run's artifacts.
+- **Arch**: `packaging/arch/PKGBUILD` builds the same two packages from the
+  `v0.6` tag (`makepkg -si` in that folder).
+- **systemd** without a package: `sudo make install install-services
+  PREFIX=/usr` installs `wmqtt-signup.service` and `wmqtt-archive@.service`
+  (see "Running the services" below).
 
 You need an MQTT 5 broker: Mosquitto 2 is what this is tested with. For a
 quick local one: `sudo apt install mosquitto` and connect to `localhost:1883`.
@@ -62,27 +78,70 @@ commands work in `wmqtt` and `wmqtt-term`:
     /edit text           change your last message       /delete   take it back
     /remove nick         remove someone's last message (moderators)
     /topic text          set the room topic             /pin text   /unpin
-    /send path           send a file (up to 2 MB)
+    /send path           send a file (up to 100 MB)
     /search words        look through all your history
     /nick name           change your nickname
     /who                 who is online                  /away   /back
+    /rooms               rooms you know, joined or not
     /ping nick           round trip through the broker
     /trust nick          accept a nickname's new key
+    /verify nick [yes]   show the safety code for you and nick; "yes" marks them verified
+    /unverify nick
+    /lock                lock this room with a key of its own
+    /invite nick         give someone the room's key
+    /rekey [nick...]     make a new key, leaving those people out
+    /holders             who has the room's key
+    /devices             your computers that are online
 
 In the window client the Message menu has Reply, React, Edit, Delete and
-Remove, and Find in history is in the app menu.
+Remove, the Room menu has Lock, Invite, Change key and Key holders, People has
+Verify someone, and Identity copies your identity to another computer. Find in
+history is in the app menu.
 
 Files arrive in `~/GNUstep/Library/WMQtt/<space>/files/`. They are signed and
 encrypted like messages, are never opened automatically, and a file from an
-unsigned message is not saved.
+unsigned message is not saved. Files over 256 KB travel in 256 KB parts, a few
+in flight at a time; each part is signed and sealed on its own, the parts are
+written into place as they come (so a reconnect resumes rather than restarts)
+and the whole file is checked against its SHA-256 before it is kept.
+
+### Locked rooms
+
+`/lock` gives a room a random key of its own. New messages in it are sealed
+with that key instead of the space passphrase, and only people you `/invite`
+get it, inside a forward-secret direct message. Anyone with the key can invite
+others. `/rekey alice` makes a new key and gives it to everyone except Alice:
+from then on she can't read the room, even if she still has the old key and is
+still subscribed. Your other computers get every key you hold. Keys are kept in
+`roomkeys` (mode 0600) in the space folder. Locking is a client feature: for
+the broker itself to keep people out, combine it with `wmqtt-admin private`.
+
+### Several computers, one identity
+
+Identity > Copy for another computer (or `wmqtt-say --as-me --export-identity
+file`) writes your keys sealed with a passphrase you choose. On the other
+computer, Identity > Use a copy (or `--import-identity file`), then start
+WMQtt again. Both computers are then the same person, online at the same
+time: each has its own presence, its own connection and its own daily prekeys.
+Direct messages to you are sealed for each of your computers, and what you
+send from one shows on the others. `/devices` lists the ones online.
+
+### Safety codes
+
+Trust on first use protects a name from the moment you first see it. To be
+sure there was nobody in between from the start, `/verify alice` (or People >
+Verify someone) shows a 30-digit code made from both your keys. Alice sees the
+same code for you. Compare them in person or on a call; if they match, mark her
+verified. Verified people get a check mark in the people list, and if anyone
+ever shows up with her name and a different key, you get a loud warning.
 
 ## Window Maker integration
 
 - **Native look**: every widget is WINGs, so it follows your WINGs fonts and
   settings (`~/GNUstep/Defaults/WMGLOBAL`).
 - **Application menu**: a real Window Maker app menu (Info, Preferences,
-  Connection, Room, Message, Find in history, Status, Wire inspector, Hide,
-  Quit). Tear off the submenus like any other.
+  Connection, Room, People, Identity, Message, Find in history, Status, Wire
+  inspector, Hide, Quit). Tear off the submenus like any other.
 - **Live app icon**: a 64x64 icon window, dockapp style: a connection light
   (green, amber while reconnecting or away, red when off), the number of
   people online, and the unread count in amber. While something is unread,
@@ -100,6 +159,22 @@ unsigned message is not saved.
 - **Urgency hint**: a message arriving while the window is unfocused sets it,
   so the icon bounces if `BounceAppIconsWhenUrgent` is on. A preference limits
   this to direct messages and lines with your name.
+- **Pictures in the conversation**: a picture someone sends (PNG, JPEG, GIF,
+  XPM, TIFF, PPM, WebP, whatever wraster reads) is shown inline, scaled to fit.
+  Big files show "receiving 37%" while their parts arrive.
+- **Sound effects**: short 8-bit bleeps for direct messages, your name,
+  files, and (if you want) every room message, people coming and going and
+  your own lines leaving, plus a warning buzz when a known name shows up with
+  another key. They play with `paplay`, `pw-play` or `aplay`, whichever is
+  installed, or any player you set. The sounds are made by
+  `tools/make-sounds.py`; put your own `message.wav`, `direct.wav`,
+  `mention.wav`, `online.wav`, `offline.wav`, `file.wav`, `sent.wav` or
+  `warning.wav` in `~/GNUstep/Library/WMQtt/sounds/` to replace any of them.
+- **Desktop notifications**: with the preference on, direct messages, lines
+  with your name and files you have not seen yet pop up through `notify-send`
+  (the "only my name" preference applies here too).
+- **Rooms you left**: stay in the list as "(not joined)", or, with that
+  preference off, disappear from it (`/rooms` still lists them).
 - **Spoken lines**: a preference speaks direct messages, lines with your name
   and arrivals through [Zack](https://github.com/lostfile1/zack), the
   SAM-style speech synthesizer (`zack --voice robot` by default; any program
@@ -149,9 +224,16 @@ By default it is a bot with an identity of its own, kept in `~/.wmqtt-say`
 not appear and disappear in everyone's people list; `--listen` does show the
 bot as online.
 
+`--cmd "/command"` runs any chat command, as often as you like:
+`wmqtt-say -r vault --cmd /lock --cmd "/invite alice"`, or `--cmd "/verify
+bob"` to print a safety code. `--export-identity file` and `--import-identity
+file` copy an identity (passphrase in `WMQTT_ID_PHRASE`, or asked for). With
+`--as-me` the tool counts as a computer of its own next to your chat client,
+so both can be connected at once.
+
 `--listen --raw` prints one line per event: `msg`, `hist` (from the archive),
-`change` (an edit, deletion or reaction, with the message's new state) and
-`sys`. `--edit MID text`, `--delete MID`, `--react MID what`, `--reply MID`
+`mine` (something you sent from another of your computers), `change` (an edit,
+deletion or reaction, with the message's new state) and `sys`. `--edit MID text`, `--delete MID`, `--react MID what`, `--reply MID`
 and `--remove MID` act on a message by its id, so a bot can answer. Exit code
 3 means the broker refused (a private or read-only room).
 
@@ -162,13 +244,14 @@ one broker.
 
 | Topic | QoS | Retained | Used for |
 |---|---|---|---|
-| `B/presence/<uid>` | 1 | yes | online / away / offline, and the current prekey |
+| `B/presence/<uid>/<computer>` | 1 | yes | online / away / offline of one computer, and its current prekey |
 | `B/room/<room>/meta` | 1 | yes | room topic line, and room discovery through `B/room/+/meta` |
 | `B/room/<room>/pin` | 1 | yes | pinned message (an empty payload removes it) |
 | `B/room/<room>/msg` | 1 | no | messages, edits, deletions, reactions |
 | `B/room/<room>/mod` | 1 | no | removals by moderators (only they may publish here) |
+| `B/room/<room>/lock` | 1 | yes | the generation of a locked room's key |
 | `B/room/<room>/typing/<uid>` | 0 | no | typing notices |
-| `B/user/<uid>/dm` | 2 | no | direct messages and their edits and reactions |
+| `B/user/<uid>/dm` | 2 | no | direct messages, their edits and reactions, room keys, and copies of what you sent from another computer |
 | `B/user/<uid>/ack` | 1 | no | delivery receipts |
 | `B/user/<uid>/rpc`, `/reply` | 0 | no | ping request and response |
 | `B/user/<uid>/hist` | 1 | no | history replayed by an archive |
@@ -201,8 +284,8 @@ and out.
 ## Security
 
 Each installation creates its keys on first start, in
-`~/GNUstep/Library/WMQtt/identity.key` (keep it private; copy it to keep your
-identity on another machine).
+`~/GNUstep/Library/WMQtt/identity.key` (keep it private; Identity > Copy for
+another computer makes a passphrase-protected copy).
 
 - **Identity**: your uid is a hash of your Ed25519 public key, so nobody can
   claim it without the key. Messages, presence, edits, reactions and room
@@ -220,16 +303,24 @@ identity on another machine).
   on first use, like SSH host keys). Another key with that name gets marked
   `[name belongs to another key]` and you get a warning; `/trust nick`
   accepts a genuine new key.
-- **Forward-secret direct messages**: every client publishes a prekey with its
-  presence, makes a new one every day and destroys each after eight days.
-  Each direct message is sealed with a fresh X25519 key against the
-  recipient's current prekey (AES-256-GCM). Once that prekey is destroyed, the
+- **Forward-secret direct messages**: every computer publishes a prekey with
+  its presence, makes a new one every day and destroys each after eight days.
+  Each direct message is sealed (AES-256-GCM) with a fresh random key, and
+  that key is sealed for each of the recipient's computers with a fresh X25519
+  key against that computer's current prekey. Once that prekey is destroyed, the
   message can't be opened any more, even with the identity key. Your own
   local history is plain text, though, so protect your home folder.
 - **Rooms** are encrypted when the space has a passphrase (PBKDF2-SHA256,
   AES-256-GCM): messages, edits, reactions, topic lines and pins. Everyone in
   the space needs the same passphrase; a wrong one shows `[encrypted with a
   different passphrase]`. It is kept in memory only.
+- **Locked rooms** have a random AES-256-GCM key per generation, handed out
+  inside forward-secret direct messages. A new generation leaves out whoever
+  you name, so they can't read what follows.
+- **Safety codes**: SHA-256 over both signing keys, shown as six groups of
+  five digits, the same on both sides.
+- **Big files**: each part is signed and sealed separately; the file's size
+  and SHA-256 are covered by every part's signature and checked at the end.
 - **TLS**: for a broker with a private certificate, set the CA file in
   Preferences (or `CAFile` in the defaults file).
 
@@ -245,14 +336,32 @@ what they missed when they join a room or reconnect:
     WMQTT_PASSWORD=secret wmqtt-archive -s lobby -h broker.example -u archive -d /var/lib/wmqtt
 
 It stores each message exactly as it travelled, every property included, so
-it needs no passphrase and can't read encrypted rooms or forge anything:
-clients check replayed lines like live ones, and replayed edits and deletions
-are applied. Burning messages, files, direct messages and private rooms never
-reach it.
+it needs no passphrase and can't read encrypted or locked rooms or forge
+anything: clients check replayed lines like live ones, and replayed edits and
+deletions are applied. Files are kept too, up to `--max-file` MB each (25 by
+default, 0 for none), so people who were away get them. Burning messages,
+direct messages and private rooms never reach it. Each request replays the
+newest 1000 lines (a part of a big file counts as one).
 
 Run two or three for redundancy. Each records everything through its own
 subscription, and they share one subscription for requests. An archive keeps
 a persistent session, so after a restart it catches up.
+
+## Running the services
+
+The packages (or `make install-services`) install two systemd units, not
+enabled. Settings go in files only root can read:
+
+    sudo mkdir -p /etc/wmqtt
+    sudo install -m600 packaging/systemd/signup.env.example  /etc/wmqtt/signup.env
+    sudo install -m600 packaging/systemd/archive.env.example /etc/wmqtt/archive.env
+    sudo $EDITOR /etc/wmqtt/*.env                 # passwords and options
+    sudo systemctl enable --now wmqtt-signup
+    sudo systemctl enable --now wmqtt-archive@lobby   # one per space
+
+The units run with a throwaway user (`DynamicUser`) and a read-only system;
+the archive keeps its history in `/var/lib/wmqtt-archive/<space>`. For one
+space's own settings use `/etc/wmqtt/archive-<space>.env`.
 
 ## Accounts: wmqtt-signup
 
@@ -338,26 +447,38 @@ to, so keep the rules on both, or bridge only spaces without rules.)
 starts its own Mosquitto (with TLS and the Dynamic Security plugin), the
 sign-up service, an archive and a bridged second broker in a temporary
 folder, and checks accounts, encryption, signatures, replays, forward
-secrecy, edits and reactions, history, permissions, presence and bridging.
+secrecy, edits and reactions, history, permissions, one identity on two
+computers, safety codes, locked rooms and rekeying, big files (also from the
+archive), presence and bridging. `.github/workflows/ci.yml` runs it on every
+push and builds the Debian packages.
 
 ## Limits
 
 - Trust on first use protects a nickname from the moment you first see it,
-  not before. Compare uids (shown by `/trust` and the wire inspector) out of
-  band if it matters.
+  not before: use safety codes for the people who matter.
 - Replay protection is a one-day window plus duplicate detection. Within
   that day, a recorded message that is no longer in a client's recent memory
   could be shown again.
-- Room encryption has one shared key. Someone who leaves still knows it;
-  change the passphrase to lock them out. Rooms don't have forward secrecy.
+- A passphrase room has one shared key: someone who leaves still knows it.
+  Lock the room and `/rekey` to leave someone out. Room keys don't have
+  forward secrecy, so an old key opens old messages of that generation.
+  Topic lines and pins of a locked room still use the space passphrase.
+- Anyone holding a locked room's key can invite and rekey; there is no owner.
+  `/rekey` can only reach people whose computers have been seen online.
+- Copying an identity to another computer starts from the copy: history,
+  nickname book and room keys you held before stay on the first computer
+  (room keys you get later reach both).
 - Forward secrecy covers messages on the network and at the broker, not your
   local history file.
 - Moderator removals aren't archived. Someone offline for more than a day
   who catches up from the archive may still see a removed message.
 - Edits and reactions only apply to messages in a client's recent history.
-- A file is one MQTT message, so the limit is 2 MB.
-- Speech needs Zack (or another speaking program) installed and an audio
-  device; it was tested here with a stand-in program, not with sound.
+- Files are limited to 100 MB, and pictures are shown up to 30 MB.
+- Speech and sound effects need a player and an audio device; both were
+  tested here with stand-in programs, not with real sound. Notifications
+  need `notify-send` and a notification daemon.
+- The Arch PKGBUILD has not been built on Arch yet (the Debian packages and
+  systemd units were built and checked).
 - Tested against Mosquitto only.
 
 ## License
