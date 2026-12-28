@@ -712,7 +712,8 @@ int main(int argc, char **argv)
 		else if (!strcmp(a, "--tls")) cfgTLS = 1;
 		else {
 			fprintf(stderr, "usage: wmqtt-term [-h host] [-p port] [-u user] [--tls] [--cafile file] [-s space] [-n nick]\n"
-				"       passwords: WMQTT_PASSWORD (broker), WMQTT_PHRASE (space passphrase), or asked for\n");
+				"       passwords: WMQTT_PASSWORD (broker), WMQTT_PHRASE (space passphrase), or asked for\n"
+				"       --version   /help inside lists the commands\n");
 			return 2;
 		}
 	}

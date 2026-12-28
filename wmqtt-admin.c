@@ -212,7 +212,8 @@ static void usage(void)
 	exit(2);
 }
 
-#define WMQTT_ADMIN_VERSION "0.8"
+#include "wmqtt-version.h"
+#define WMQTT_ADMIN_VERSION WQ_VERSION
 
 int main(int argc, char **argv)
 {
@@ -256,8 +257,14 @@ int main(int argc, char **argv)
 			long secs = 0;
 			int at = i + 2;
 			if (at < argc && isdigit((unsigned char)argv[at][0])) {	/* 30m, 12h, 7d */
-				char unit = argv[at][strlen(argv[at]) - 1];
-				secs = atol(argv[at]) * (unit == 'd' ? 86400 : unit == 'h' ? 3600 : unit == 'm' ? 60 : 1);
+				char *end;
+				long n = strtol(argv[at], &end, 10);
+				int mult = !*end ? 1 : !strcmp(end, "s") ? 1 : !strcmp(end, "m") ? 60 : !strcmp(end, "h") ? 3600 : !strcmp(end, "d") ? 86400 : 0;
+				if (!mult || n <= 0 || n > 3650L * 86400 / mult) {
+					fprintf(stderr, "wmqtt-admin: a ban lasts N, Ns, Nm, Nh or Nd (like 30m or 7d), not \"%s\"\n", argv[at]);
+					return 2;
+				}
+				secs = n * mult;
 				at++;
 			}
 			char why[120] = "";

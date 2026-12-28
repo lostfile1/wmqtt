@@ -17,6 +17,7 @@
  *                 [-n name] [--tls] [--cafile file] [--max-file MB]
  *   The broker password is read from the environment: WMQTT_PASSWORD.
  */
+#include "wmqtt-version.h"
 #include <mosquitto.h>
 #ifndef MQTT_PROTOCOL_H		/* Mosquitto 2.0; from 2.1 mosquitto.h includes it */
 #include <mqtt_protocol.h>
@@ -114,14 +115,14 @@ static void pruneFile(const char *path)
 		return;
 	}
 	long cutoff = keepDays ? (long)time(NULL) - keepDays * 86400 : 0;
-	long skip = keepBytes && st.st_size > keepBytes ? st.st_size - keepBytes : 0, seen = 0, dropped = 0;
+	long skip = keepBytes && st.st_size > keepBytes ? st.st_size - keepBytes : 0, done = 0, dropped = 0;
 	char *line = NULL;
 	size_t cap = 0;
 	ssize_t got;
 	while ((got = getline(&line, &cap, f)) > 0) {
-		seen += got;
+		done += got;
 		long ts = !strncmp(line, "v2\t", 3) ? atol(line + 3) : 0;
-		if ((cutoff && ts && ts < cutoff) || seen <= skip) {
+		if ((cutoff && ts && ts < cutoff) || done <= skip) {
 			dropped++;
 			continue;
 		}
@@ -390,7 +391,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(a, "--keep-size") && v)
 			keepBytes = (long)(atof(v) * 1024 * 1024), i++;
 		else if (!strcmp(a, "--version")) {
-			printf("wmqtt-archive 0.8\n");
+			printf("wmqtt-archive " WQ_VERSION "\n");
 			return 0;
 		}
 		else {

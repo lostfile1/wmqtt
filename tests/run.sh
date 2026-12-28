@@ -38,7 +38,7 @@ PLUGIN=$(ls /usr/lib/*/mosquitto_dynamic_security.so /usr/lib/mosquitto_dynamic_
 [ -n "$PLUGIN" ] || { echo "the Mosquitto Dynamic Security plugin was not found"; exit 2; }
 
 echo "== programs"
-V=$(sed -n 's/.*WQ_VERSION "\(.*\)"/\1/p' "$BIN/wmqtt-core.h")
+V=$(sed -n 's/.*WQ_VERSION "\(.*\)"/\1/p' "$BIN/wmqtt-version.h")
 for prog in wmqtt wmqtt-dock wmqtt-term wmqtt-say wmqtt-bot wmqtt-status wmqtt-archive wmqtt-signup wmqtt-admin; do
 	check "$prog --version says $V and has a man page" \
 		"[ \"\$($BIN/$prog --version 2>&1)\" = \"$prog $V\" ] && [ -f $BIN/man/$prog.1 ] && ! LC_ALL=C.UTF-8 groff -man -ww -z $BIN/man/$prog.1 2>&1 | grep -q ."
@@ -352,8 +352,11 @@ check "a report reaches the moderators"                   "waitfor $T/gina.out '
 check "and nobody else"                                   "! grep -q 'REPORT' $T/carol.out $T/ign.out"
 sleep 4.5
 GUID=$(timeout 3 mosquitto_sub -p $P -u eve -P pw-eve-123 -V mqttv5 -t wmqtt/lobby/name/gina -C 1 2>/dev/null)
-for i in $(seq 1 45); do echo "guard line $i"; done | mosquitto_pub -p $P -u gina -P pw-gina-123 -V mqttv5 -q 0 -t wmqtt/lobby/room/general/msg -l \
+for i in $(seq 1 45); do echo "forged line $i"; done | mosquitto_pub -p $P -u eve -P pw-eve-123 -V mqttv5 -q 0 -t wmqtt/lobby/room/general/msg -l \
 	-D publish user-property uid "$GUID" -D publish user-property nick gina
+sleep 1.5
+check "a flood that only claims to be gina bans nobody"   "! grep -q 'banned' $T/signup.log"
+for i in $(seq 1 45); do echo "guard line $i"; done | WMQTT_TEST_UNPACED=1 WMQTT_PASSWORD=pw-gina-123 $BIN/wmqtt-say -p $P -u gina --dir $T/id-gina -n gina -r general > /dev/null 2>&1
 check "the flood guard locks out a flooding account"      "waitfor $T/signup.log 'banned gina for 10 minutes: flooding' 5 && ! WMQTT_PASSWORD=pw-gina-123 $BIN/wmqtt-say -p $P -u gina --dir $T/id-gina2 -n gina2 -r general hello > /dev/null 2>&1"
 $BIN/wmqtt-admin -p $P unban gina > /dev/null 2>&1
 check "and an admin can let it back in"                   "WMQTT_PASSWORD=pw-gina-123 $BIN/wmqtt-say -p $P -u gina --dir $T/id-gina2 -n gina2 -r general 'back again' > /dev/null 2>&1"
@@ -377,6 +380,10 @@ check ":shortcodes: become emoji"                         "waitfor $T/carol.out 
 printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' | base64 -d > $T/dot.png
 SAY alice -r general --cmd "/sticker add party $T/dot.png" > /dev/null 2>&1
 check "a room sticker reaches the others"                 "waitfor $T/id-carol/Library/WMQtt/lobby/stickers/general-party.img . 5 || [ -s $T/id-carol/Library/WMQtt/lobby/stickers/general-party.img ]"
+mosquitto_pub -p $P -u eve -P pw-eve-123 -V mqttv5 -q 1 -r -n -t wmqtt/lobby/room/general/sticker/party > /dev/null 2>&1
+check "nobody can remove it with an unsigned message"     "sleep 1; [ -s $T/id-carol/Library/WMQtt/lobby/stickers/general-party.img ]"
+SAY alice -r general --cmd "/sticker remove party" > /dev/null 2>&1
+check "a signed removal takes it away"                    "sleep 1; [ ! -e $T/id-carol/Library/WMQtt/lobby/stickers/general-party.img ]"
 SAY alice -r general --cmd "/avatar $T/dot.png" > /dev/null 2>&1
 check "a picture reaches the others"                      "sleep 1; ls $T/id-carol/Library/WMQtt/lobby/avatars/*.img > /dev/null 2>&1"
 for i in 1 2 3; do SAY bob -r readroom "before $i" > /dev/null 2>&1; done

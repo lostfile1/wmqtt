@@ -19,6 +19,7 @@
  *                            [--tls] [--cafile file] [--rate N]
  * Leave WMQTT_INVITE unset for open registration.
  */
+#include "wmqtt-core.h"
 #include <mosquitto.h>
 #ifndef MQTT_PROTOCOL_H		/* Mosquitto 2.0; from 2.1 mosquitto.h includes it */
 #include <mqtt_protocol.h>
@@ -299,7 +300,8 @@ static void unbanExpired(struct mosquitto *m, const char *json)
 
 static struct { char key[64]; char account[40]; } binds[1024];	/* "space/uid" -> account */
 static int nbinds;
-static struct { char key[64]; time_t start; int count; } rates[256];
+#define GUARD_MIDS 64
+static struct { char key[64]; time_t start; int count, nmid; char mids[GUARD_MIDS][24]; } rates[256];
 
 static void guardName(const char *topic, const struct mosquitto_message *msg)
 {
@@ -319,19 +321,19 @@ static void guardName(const char *topic, const struct mosquitto_message *msg)
 	}
 }
 
-static void guardMessage(struct mosquitto *m, const char *topic, const mosquitto_property *props)
+static void guardMessage(struct mosquitto *m, const struct mosquitto_message *msg, const mosquitto_property *props)
 {
-	char space[40], uid[20] = "", key[64], *k, *v;
-	if (sscanf(topic, "wmqtt/%39[^/]/", space) != 1)
+	char space[40], room[40], uid[20] = "", key[64], mid[24];
+	int chunk;
+	long ts;
+	if (sscanf(msg->topic, "wmqtt/%39[^/]/room/%39[^/]/msg", space, room) != 2)
 		return;
-	const mosquitto_property *it = props;
-	for (int first = 1; (it = mosquitto_property_read_string_pair(it, MQTT_PROP_USER_PROPERTY, &k, &v, !first)); first = 0) {
-		if (!strcmp(k, "uid"))
-			snprintf(uid, sizeof uid, "%s", v);
-		free(k);
-		free(v);
-	}
-	if (!*uid)
+	/* only a message its key really signed counts: a claimed uid alone would let
+	 * anyone get someone else banned.  Pieces of a file are not chat lines. */
+	if (!wq_room_sender(msg, props, room, uid, &chunk, mid, &ts) || chunk || !*mid)
+		return;
+	/* nor does a replay of their old messages: only ones signed about now */
+	if (ts < (long)time(NULL) - 60 || ts > (long)time(NULL) + 60)
 		return;
 	snprintf(key, sizeof key, "%s/%s", space, uid);
 	time_t now = time(NULL);
@@ -344,7 +346,12 @@ static void guardMessage(struct mosquitto *m, const char *topic, const mosquitto
 		snprintf(rates[i].key, sizeof rates[0].key, "%s", key);
 		rates[i].start = now;
 		rates[i].count = 0;
+		rates[i].nmid = 0;
 	}
+	for (int j = 0; j < GUARD_MIDS && j < rates[i].nmid; j++)
+		if (!strcmp(rates[i].mids[j], mid))
+			return;	/* the same message again: QoS 1 redelivery or a replay */
+	snprintf(rates[i].mids[rates[i].nmid++ % GUARD_MIDS], 24, "%s", mid);
 	if (now - rates[i].start >= 10) {
 		rates[i].start = now;
 		rates[i].count = 0;
@@ -408,7 +415,7 @@ static void on_message(struct mosquitto *m, void *o, const struct mosquitto_mess
 	else if (!strncmp(msg->topic, "wmqtt/", 6) && strstr(msg->topic, "/name/"))
 		guardName(msg->topic, msg);
 	else if (!strncmp(msg->topic, "wmqtt/", 6))
-		guardMessage(m, msg->topic, props);
+		guardMessage(m, msg, props);
 	else if (!strcmp(msg->topic, CONTROL "/response")) {
 		char *json = malloc((size_t)msg->payloadlen + 1);
 		if (!json)
@@ -543,7 +550,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(a, "--guard-minutes") && v)
 			guardMinutes = atoi(v), i++;
 		else if (!strcmp(a, "--version")) {
-			printf("wmqtt-signup 0.8\n");
+			printf("wmqtt-signup " WQ_VERSION "\n");
 			return 0;
 		} else {
 			fprintf(stderr, "usage: wmqtt-signup [--setup] [-h host] [-p port] [-u admin] [--tls] [--cafile file] [--rate N]\n"
@@ -598,6 +605,8 @@ int main(int argc, char **argv)
 		if (mosquitto_loop(m, 100, 1) && setupLeft == 1)
 			setupLeft = 0;
 	mosquitto_disconnect(m);
+	mosquitto_destroy(m);
+	mosquitto_lib_cleanup();
 	if (setupLeft) {
 		fprintf(stderr, "setup: no answer from the Dynamic Security plugin. Is it loaded in mosquitto.conf?\n");
 		return 1;

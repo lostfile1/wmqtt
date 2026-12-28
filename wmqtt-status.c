@@ -107,7 +107,8 @@ static void writePage(const char *out, const char *title, const char *host, int 
 		fprintf(f, "<tr><td>#");
 		html(f, ri[i].room);
 		fprintf(f, "</td><td>%d</td><td>", ri[i].here > 0 ? ri[i].here - (ri[i].joined ? 1 : 0) : 0);
-		html(f, ri[i].topic);
+		if (strncmp(ri[i].topic, "(unsigned) ", 11))	/* a public page shows only signed topics */
+			html(f, ri[i].topic);
 		fprintf(f, "</td></tr>\n");
 		shown++;
 	}

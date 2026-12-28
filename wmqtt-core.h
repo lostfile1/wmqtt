@@ -16,7 +16,7 @@
 #include <stddef.h>
 #include <time.h>
 
-#define WQ_VERSION "0.8"
+#include "wmqtt-version.h"
 #define WQ_APPNAME "WMQtt"
 #define SESSION_EXPIRY (7 * 24 * 3600)	/* broker keeps a session a week */
 #define MSG_EXPIRY (24 * 3600)		/* queued chat lines older than a day are dropped */
@@ -248,6 +248,10 @@ int wq_set_avatar(const char *path);					/* NULL removes ours; 48 KB at most */
 
 /* sending pace: milliseconds until the next message may go (wmqtt-say waits this long) */
 int wq_rate_wait(void);
+/* services: the verified sender of a room message (1), whether it is a file piece,
+ * its message id (24 bytes) and when it says it was signed */
+int wq_room_sender(const struct mosquitto_message *msg, const mosquitto_property *props, const char *room, char *uid, int *chunk,
+		   char *mid, long *ts);
 
 /* account self-service through wmqtt-signup: op "create", "password" or "delete" */
 int wq_account(const char *op, const char *host, int port, int tls, const char *cafile, const char *user, const char *pass,

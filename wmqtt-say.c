@@ -481,6 +481,9 @@ int main(int argc, char **argv)
 		if (m && m->acked < 0) {
 			fprintf(stderr, "wmqtt-say: the broker refused it (%s)\n", mosquitto_reason_string(m->refusedWhy));
 			rc = 3;
+		} else if (m && !m->acked) {
+			fprintf(stderr, "wmqtt-say: not delivered: %s\n", connState == 2 ? "no answer from the broker" : "could not connect to the broker");
+			rc = 3;
 		}
 		if (!m)
 			rc = 1;
@@ -497,9 +500,11 @@ int main(int argc, char **argv)
 			sending = 0;
 			run(10, isAcked);
 			Msg *m = pendingMsg();
-			if (!m || m->acked < 0)
+			if (!m || m->acked <= 0)
 				rc = 3;
 		}
+		if (rc == 3)
+			fprintf(stderr, "wmqtt-say: some lines were not delivered\n");
 	}
 	run(0.4, NULL);	/* let QoS 1 and 2 exchanges finish */
 

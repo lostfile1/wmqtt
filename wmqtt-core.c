@@ -617,6 +617,8 @@ int wq_init(const char *keyfile)
 		SHA256(in, sizeof in, readKey);
 		memset(in, 0, sizeof in);
 	}
+	EVP_PKEY_free(signKey);	/* wq_init again, after importing an identity */
+	EVP_PKEY_free(dhKey);
 	signKey = EVP_PKEY_new_raw_private_key(EVP_PKEY_ED25519, NULL, raw, 32);
 	dhKey = EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, NULL, raw + 32, 32);
 	EVP_PKEY_get_raw_public_key(signKey, pub, &len);
@@ -2586,6 +2588,13 @@ static struct timeval rateLast;
 
 static void rateRefill(void)
 {
+	static int unpaced = -1;
+	if (unpaced < 0)
+		unpaced = getenv("WMQTT_TEST_UNPACED") != NULL;	/* lets the test suite flood */
+	if (unpaced) {
+		rateTokens = 8;
+		return;
+	}
 	struct timeval now;
 	gettimeofday(&now, NULL);
 	if (rateLast.tv_sec) {
@@ -2837,10 +2846,10 @@ int wq_set_sticker(Conv *c, const char *name, const char *path)
 		return 0;
 	}
 	snprintf(t, sizeof t, "%s/room/%s/sticker/%s", base, c->name, nm);
-	if (!path) {
-		pubn(t, NULL, 0, 1, 1, NULL, NULL, 0);	/* an empty retained message removes it */
-		wq_sys(c, "Removed :%s: from #%s.", nm, c->name);
-		return 1;
+	if (!path) {	/* an empty retained message removes it; signed, so receivers know who did */
+		int rc = pubPicture(t, "sticker", c->key, nm, (const unsigned char *)"", 0);
+		wq_sys(c, rc ? "Could not remove the sticker." : "Removed :%s: from #%s.", nm, c->name);
+		return rc == 0;
 	}
 	int n = 0;
 	unsigned char *b = readSmall(path, &n);
@@ -2859,10 +2868,8 @@ int wq_set_avatar(const char *path)
 {
 	char t[200];
 	snprintf(t, sizeof t, "%s/avatar/%s", base, myUid);
-	if (!path) {
-		pubn(t, NULL, 0, 1, 1, NULL, NULL, 0);
-		return 1;
-	}
+	if (!path)	/* signed even when empty, so nobody else can remove it on others' screens */
+		return pubPicture(t, "avatar", "avatar", "", (const unsigned char *)"", 0) == 0;
 	int n = 0;
 	unsigned char *b = readSmall(path, &n);
 	if (!b || !pictureOk(b, n)) {
@@ -2906,14 +2913,15 @@ static void onPicture(const struct mosquitto_message *msg, const Hdr *h, int sti
 		pictureDir(dir, sizeof dir, "avatars");
 		snprintf(path, sizeof path, "%s/%s.img", dir, u);
 	}
+	char ctx[80];
+	snprintf(ctx, sizeof ctx, "#%s", sticker ? r : "");
+	if (checkSender(h, sticker ? "sticker" : "avatar", sticker ? ctx : "avatar", sticker ? nm : "",
+			msg->payloadlen ? msg->payload : "", msg->payloadlen, &stale) == TRUST_UNSIGNED)
+		return;	/* adding and removing both need a signature */
 	if (!msg->payloadlen) {
 		unlink(path);
 	} else {
-		char ctx[80];
-		snprintf(ctx, sizeof ctx, "#%s", r);
-		if (!pictureOk(msg->payload, msg->payloadlen) ||
-		    checkSender(h, sticker ? "sticker" : "avatar", sticker ? ctx : "avatar", sticker ? nm : "", msg->payload,
-				msg->payloadlen, &stale) == TRUST_UNSIGNED)
+		if (!pictureOk(msg->payload, msg->payloadlen))
 			return;
 		char tmp[820];
 		snprintf(tmp, sizeof tmp, "%s.new", path);
@@ -3408,8 +3416,10 @@ static void on_message(struct mosquitto *mq, void *o, const struct mosquitto_mes
 		char *text = msg->payloadlen ? openText(msg, props, what, &h) : xstrdup("");
 		const char *who = trust == TRUST_UNSIGNED ? "unsigned" : *h.nick ? h.nick : "someone";
 		if (sid == SUB_META) {
-			if (strcmp(c->topic, text)) {
-				scopy(c->topic, sizeof c->topic, text);
+			char shown[400];	/* a topic nobody signed says so wherever it is shown */
+			snprintf(shown, sizeof shown, "%s%s", trust == TRUST_UNSIGNED && *text ? "(unsigned) " : "", text);
+			if (strcmp(c->topic, shown)) {
+				scopy(c->topic, sizeof c->topic, shown);
 				if (!msg->retain && c->joined && *text)
 					wq_sys(c, "%s set the topic: %s", who, text);
 			}
@@ -3777,14 +3787,42 @@ void wq_set_space(const char *space, const char *phrase)
 	lists();
 }
 
+/* a nickname travels as an MQTT string property: valid UTF-8 without control
+ * characters, or the broker refuses the whole connection (the Will carries it) */
+static void cleanNick(char *n)
+{
+	unsigned char *p = (unsigned char *)n;
+	while (*p) {
+		int len = *p < 0x80 ? 1 : (*p & 0xe0) == 0xc0 ? 2 : (*p & 0xf0) == 0xe0 ? 3 : (*p & 0xf8) == 0xf0 ? 4 : 0;
+		int ok = len > 0;
+		for (int k = 1; ok && k < len; k++)
+			ok = (p[k] & 0xc0) == 0x80;
+		if (ok && len == 2 && *p < 0xc2)
+			ok = 0;	/* overlong */
+		if (!ok) {
+			*p++ = '?';
+			continue;
+		}
+		if (len == 1 && (*p < 32 || *p == 127))
+			*p = ' ';
+		p += len;
+	}
+	char *s = n, *e;
+	while (*s == ' ')
+		s++;
+	memmove(n, s, strlen(s) + 1);
+	for (e = n + strlen(n); e > n && e[-1] == ' '; )
+		*--e = 0;
+	if (!*n)
+		scopy(n, 40, "guest");
+}
+
 void wq_set_nick(const char *nick)
 {
 	char n[40];
 	scopy(n, sizeof n, nick);
-	for (char *p = n; *p; p++)
-		if ((unsigned char)*p < 32)
-			*p = ' ';
-	if (!*n || !strcmp(n, myNick))
+	cleanNick(n);
+	if (!strcmp(n, myNick))
 		return;
 	scopy(myNick, sizeof myNick, n);
 	if (*base)
@@ -3799,6 +3837,7 @@ void wq_set_nick(const char *nick)
 int wq_start(const char *host, int port, int tls, const char *cafile, const char *user, const char *pass, int persistent)
 {
 	wq_stop(0);
+	cleanNick(myNick);	/* programs may have set it directly */
 	scopy(conn.host, sizeof conn.host, host && *host ? host : "localhost");
 	scopy(conn.ca, sizeof conn.ca, cafile);
 	scopy(conn.user, sizeof conn.user, user);
@@ -4019,8 +4058,8 @@ static int sendItem(Conv *c, const char *op, const char *ref, const void *data, 
 			       : "#%s is locked. Ask someone in it to /invite you.", c->name);
 			return -1;
 		}
-		if (ep) {
-			RoomKey *rk = rkFind(c->name, ep);
+		RoomKey *rk = ep ? rkFind(c->name, ep) : NULL;
+		if (rk) {
 			long d = today() > rk->day ? today() : rk->day;
 			unsigned char dk[32];
 			dayKey(rk, d, dk);
@@ -4610,6 +4649,8 @@ static int lockCommand(Conv *c, const char *cmd, char *arg)
 			return 1;
 		}
 		RoomKey *k = rkFind(c->name, ep);
+		if (!k)
+			return 1;
 		char hold[2200];
 		scopy(hold, sizeof hold, k->holders);
 		holderAdd(hold, sizeof hold, p->uid);
@@ -5077,4 +5118,26 @@ int wq_account(const char *op, const char *host, int port, int tls, const char *
 		      : "Sign-up is not available on this broker.");
 	scopy(out, n, !strncmp(su.text, "error: ", 7) ? su.text + 7 : su.text);
 	return !strcmp(su.text, "ok");
+}
+
+/* for services: who really sent this room message?  1 and the sender's uid when
+ * the signature holds; *chunk says it is a piece of a file rather than a line */
+int wq_room_sender(const struct mosquitto_message *msg, const mosquitto_property *props, const char *room, char *uid, int *chunk,
+		   char *mid, long *ts)
+{
+	Hdr h;
+	char extra[3000], ctx[64], u[20];
+	readHdr(props, &h);
+	*chunk = *h.fid != 0;
+	uid[0] = 0;
+	scopy(mid, 24, h.mid);
+	*ts = atol(h.ts);
+	msgExtra(&h, extra, sizeof extra);
+	snprintf(ctx, sizeof ctx, "#%s", room);
+	uidOf(h.pk, u);
+	const char *f[] = { "wmqtt1", h.mid, ctx, h.xk, h.ts, h.op, h.ref, extra };
+	if (!*h.sig || !*u || strcmp(u, h.uid) || !verifyHex(h.pk, h.sig, f, 8, msg->payload, (size_t)msg->payloadlen))
+		return 0;
+	scopy(uid, 20, u);
+	return 1;
 }

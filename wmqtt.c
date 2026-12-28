@@ -1816,7 +1816,11 @@ static int shrinkPicture(const char *in, const char *out, int size)
 		if (!im)
 			return 0;
 	}
-	int ok = RSaveImage(im, out, "PNG") || RSaveImage(im, out, "XPM");
+	/* PNG keeps sharp edges; JPEG when PNG cannot be written or comes out too big to send */
+	struct stat st;
+	int ok = RSaveImage(im, out, "PNG") && !stat(out, &st) && st.st_size <= 48 * 1024;
+	if (!ok)
+		ok = RSaveImage(im, out, "JPEG") && !stat(out, &st) && st.st_size <= 48 * 1024;
 	RReleaseImage(im);
 	return ok;
 }

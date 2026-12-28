@@ -375,7 +375,10 @@ static void usage(void)
 		"            environment: WMQTT_PASSWORD, WMQTT_PHRASE, WMQTT_LOCAL_PHRASE\n"
 		"bot:        --bots folder (default <dir>/bots, else " BOTDIR ")\n"
 		"            --prefix ! (what starts a command)   --only nick,nick (who may use it)\n"
-		"            --max-time seconds (per run, default 86400)   --max-lines n (per run, default 20)\n");
+		"            --max-time seconds (per run, default 86400)   --max-lines n (per run, default 20)\n"
+		"            --version\n"
+		"scripts:    !word runs bots/word; bots/on-arrival runs when someone appears (WMQTT_FIRST=1\n"
+		"            the first time). A line starting @dm goes to the asker privately.\n");
 	exit(2);
 }
 

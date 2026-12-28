@@ -12,7 +12,7 @@ PROGRAMS = wmqtt wmqtt-dock wmqtt-term wmqtt-say wmqtt-bot wmqtt-status wmqtt-ar
 
 all: $(PROGRAMS)
 
-wmqtt-core.o: wmqtt-core.c wmqtt-core.h
+wmqtt-core.o: wmqtt-core.c wmqtt-core.h wmqtt-version.h
 	$(CC) $(CFLAGS) $(MOSQ_CFLAGS) -c -o $@ wmqtt-core.c
 
 wmqtt-media.o: wmqtt-media.c wmqtt-media.h
@@ -41,13 +41,13 @@ wmqtt-bot: wmqtt-bot.c wmqtt-core.o wmqtt-core.h
 
 # the services need only libmosquitto:
 #   make wmqtt-archive wmqtt-signup wmqtt-admin
-wmqtt-archive: wmqtt-archive.c
+wmqtt-archive: wmqtt-archive.c wmqtt-version.h
 	$(CC) $(CFLAGS) $(MOSQ_CFLAGS) -o $@ $< $(MOSQ_LIBS)
 
-wmqtt-signup: wmqtt-signup.c
-	$(CC) $(CFLAGS) $(MOSQ_CFLAGS) -o $@ $< $(MOSQ_LIBS)
+wmqtt-signup: wmqtt-signup.c wmqtt-core.o wmqtt-core.h
+	$(CC) $(CFLAGS) $(MOSQ_CFLAGS) -o $@ wmqtt-signup.c wmqtt-core.o $(CORE_LIBS)
 
-wmqtt-admin: wmqtt-admin.c
+wmqtt-admin: wmqtt-admin.c wmqtt-version.h
 	$(CC) $(CFLAGS) $(MOSQ_CFLAGS) -o $@ $< $(MOSQ_LIBS)
 
 test: all
@@ -62,7 +62,7 @@ po/%.mo: po/%.po
 translations: $(LINGUAS:%=po/%.mo)
 
 po/wmqtt.pot: wmqtt.c
-	xgettext -k_ -kfield:2 -kprefSwitch:1 -o $@ --from-code=UTF-8 --package-name=wmqtt --package-version=$(shell sed -n 's/.*WQ_VERSION "\(.*\)"/\1/p' wmqtt-core.h) wmqtt.c
+	xgettext -k_ -kfield:2 -kprefSwitch:1 -o $@ --from-code=UTF-8 --package-name=wmqtt --package-version=$(shell sed -n 's/.*WQ_VERSION "\(.*\)"/\1/p' wmqtt-version.h) wmqtt.c
 
 update-po: po/wmqtt.pot
 	for l in $(LINGUAS); do msgmerge -U po/$$l.po po/wmqtt.pot; done

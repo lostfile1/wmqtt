@@ -1,3 +1,20 @@
+wmqtt (0.8.1) unstable; urgency=medium
+
+  * The flood guard only counts messages its sender really signed, each once
+    and only when fresh: a forged or replayed flood can no longer get someone
+    else banned, and pieces of a file no longer count as chat lines.
+  * Removing a picture or a sticker needs a signature, like adding one.
+  * Room topics nobody signed are marked "(unsigned)", and left off the
+    status page.
+  * Nicknames are cleaned before connecting: a control character in one no
+    longer makes the broker refuse the connection; wmqtt-say reports a
+    message it could not deliver.
+  * wmqtt-admin rejects ban lengths it does not understand.
+  * The window client sends small pictures as JPEG when PNG is too big.
+  * Small fixes found by sanitizers and a leak check.
+
+ -- lostfile1 <lostfile1@users.noreply.github.com>  Mon, 28 Dec 2026 15:00:00 -0500
+
 wmqtt (0.8) unstable; urgency=medium
 
   * Ignore and report people, timed bans and server moderators, flood

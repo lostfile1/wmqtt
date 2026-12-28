@@ -1,4 +1,4 @@
-.TH WMQTT-SIGNUP 1 "December 2026" "wmqtt 0.8" "WMQtt manual"
+.TH WMQTT-SIGNUP 1 "December 2026" "wmqtt 0.8.1" "WMQtt manual"
 .SH NAME
 wmqtt-signup \- self-service accounts for Mosquitto
 .SH SYNOPSIS
@@ -6,7 +6,7 @@ wmqtt-signup \- self-service accounts for Mosquitto
 [\fB\-\-setup\fR] [\fIconnection options\fR] [\fIoptions\fR]
 .SH DESCRIPTION
 .B wmqtt-signup
-runs next to Mosquitto with the Dynamic Security plugin. It creates accounts that people ask for from WMQtt, changes their passwords and deletes them after checking the current password, binds each account name to its identity, and guards against floods: an account sending too fast is banned for a while. It also lifts timed bans set with \fBwmqtt-admin ban\fR when they run out.
+runs next to Mosquitto with the Dynamic Security plugin. It creates accounts that people ask for from WMQtt, changes their passwords and deletes them after checking the current password, binds each account name to its identity, and guards against floods: an account sending too fast is banned for a while. Only room messages its key really signed, counted once each and only when freshly signed, count toward that, so nobody can get someone else banned; pieces of a file do not count. It also lifts timed bans set with \fBwmqtt-admin ban\fR when they run out.
 .PP
 Run it once with \fB\-\-setup\fR to create the roles WMQtt needs. Run \fB\-\-setup\fR again after upgrading.
 .SH OPTIONS

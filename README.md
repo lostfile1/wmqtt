@@ -80,7 +80,7 @@ Packages:
   clients) and `wmqtt-server` (archive, sign-up, admin and their systemd
   units). GitHub Actions builds them too: see the run's artifacts.
 - **Arch**: `packaging/arch/PKGBUILD` builds the same two packages from the
-  `v0.8` tag (`makepkg -si` in that folder).
+  `v0.8.1` tag (`makepkg -si` in that folder).
 - **systemd** without a package: `sudo make install install-services
   PREFIX=/usr` installs `wmqtt-signup.service`, `wmqtt-archive@.service`,
   `wmqtt-status@.service` and `wmqtt-backup.timer` (see "Running the
@@ -173,7 +173,9 @@ enforces it.
 Every client sends at most two messages a second (bursts of eight), and hides
 anyone sending more than 30 messages in 10 seconds ("hidden: flooding").
 With accounts, `wmqtt-signup` also bans an account that floods anyway, for
-10 minutes by default.
+10 minutes by default. It only counts messages their sender's key really
+signed, each one once and only when freshly signed, so a forged or replayed
+flood can't get someone else banned. Pieces of a file don't count.
 
 ### Your account
 
@@ -189,7 +191,8 @@ the broker account; your identity and history on your computers stay.
 sticker...); then `:name:` in a message shows it as a picture. Identity > Set
 my picture... puts your picture next to your name. Pictures and stickers are
 small (scaled to 64 and 96 pixels, 48 KB at most), signed, and retained on the
-broker, so newcomers get them.
+broker, so newcomers get them. Removing one is signed too, so nobody can
+take your picture away on other people's screens.
 
 ### Unread counts that follow you
 

@@ -6,9 +6,9 @@
 #, fuzzy
 msgid ""
 msgstr ""
-"Project-Id-Version: wmqtt 0.8\n"
+"Project-Id-Version: wmqtt 0.8.1\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-28 10:33-0500\n"
+"POT-Creation-Date: 2026-12-28 13:30-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -89,7 +89,7 @@ msgstr ""
 msgid "Disconnect"
 msgstr ""
 
-#: wmqtt.c:1007 wmqtt.c:2570
+#: wmqtt.c:1007 wmqtt.c:2574
 msgid "Connect..."
 msgstr ""
 
@@ -103,11 +103,11 @@ msgid ""
 "in the fields above, then press Create account again."
 msgstr ""
 
-#: wmqtt.c:1307 wmqtt.c:1316 wmqtt.c:1318 wmqtt.c:2076 wmqtt.c:2080
-#: wmqtt.c:2093 wmqtt.c:2110 wmqtt.c:2114 wmqtt.c:2138 wmqtt.c:2143
-#: wmqtt.c:2145 wmqtt.c:2184 wmqtt.c:2215 wmqtt.c:2299 wmqtt.c:2313
-#: wmqtt.c:2320 wmqtt.c:2332 wmqtt.c:2355 wmqtt.c:2357 wmqtt.c:2374
-#: wmqtt.c:2424 wmqtt.c:2446 wmqtt.c:2448 wmqtt.c:2467 wmqtt.c:2469
+#: wmqtt.c:1307 wmqtt.c:1316 wmqtt.c:1318 wmqtt.c:2080 wmqtt.c:2084
+#: wmqtt.c:2097 wmqtt.c:2114 wmqtt.c:2118 wmqtt.c:2142 wmqtt.c:2147
+#: wmqtt.c:2149 wmqtt.c:2188 wmqtt.c:2219 wmqtt.c:2303 wmqtt.c:2317
+#: wmqtt.c:2324 wmqtt.c:2336 wmqtt.c:2359 wmqtt.c:2361 wmqtt.c:2378
+#: wmqtt.c:2428 wmqtt.c:2450 wmqtt.c:2452 wmqtt.c:2471 wmqtt.c:2473
 msgid "OK"
 msgstr ""
 
@@ -119,10 +119,10 @@ msgstr ""
 msgid "Create"
 msgstr ""
 
-#: wmqtt.c:1310 wmqtt.c:1379 wmqtt.c:1770 wmqtt.c:2125 wmqtt.c:2129
-#: wmqtt.c:2215 wmqtt.c:2231 wmqtt.c:2242 wmqtt.c:2251 wmqtt.c:2332
-#: wmqtt.c:2340 wmqtt.c:2389 wmqtt.c:2393 wmqtt.c:2403 wmqtt.c:2420
-#: wmqtt.c:2500 wmqtt.c:2511
+#: wmqtt.c:1310 wmqtt.c:1379 wmqtt.c:1770 wmqtt.c:2129 wmqtt.c:2133
+#: wmqtt.c:2219 wmqtt.c:2235 wmqtt.c:2246 wmqtt.c:2255 wmqtt.c:2336
+#: wmqtt.c:2344 wmqtt.c:2393 wmqtt.c:2397 wmqtt.c:2407 wmqtt.c:2424
+#: wmqtt.c:2504 wmqtt.c:2515
 msgid "Cancel"
 msgstr ""
 
@@ -255,81 +255,81 @@ msgstr ""
 msgid "Save"
 msgstr ""
 
-#: wmqtt.c:1920
+#: wmqtt.c:1924
 msgid "WMQtt room directory"
 msgstr ""
 
-#: wmqtt.c:1924
+#: wmqtt.c:1928
 msgid "Rooms seen in this space, busiest first. Double-click to join."
 msgstr ""
 
-#: wmqtt.c:1932 wmqtt.c:2500
+#: wmqtt.c:1936 wmqtt.c:2504
 msgid "Join"
 msgstr ""
 
-#: wmqtt.c:1937
+#: wmqtt.c:1941
 msgid "Close"
 msgstr ""
 
-#: wmqtt.c:2076 wmqtt.c:2080 wmqtt.c:2093 wmqtt.c:2110 wmqtt.c:2114
+#: wmqtt.c:2080 wmqtt.c:2084 wmqtt.c:2097 wmqtt.c:2114 wmqtt.c:2118
 msgid "Voice note"
 msgstr ""
 
-#: wmqtt.c:2076
+#: wmqtt.c:2080
 msgid "Open a room you have joined, or a direct chat, first."
 msgstr ""
 
-#: wmqtt.c:2114
+#: wmqtt.c:2118
 msgid "There is no voice note in this conversation."
 msgstr ""
 
-#: wmqtt.c:2124 wmqtt.c:2127 wmqtt.c:2134 wmqtt.c:2138 wmqtt.c:2143
-#: wmqtt.c:2145
+#: wmqtt.c:2128 wmqtt.c:2131 wmqtt.c:2138 wmqtt.c:2142 wmqtt.c:2147
+#: wmqtt.c:2149
 msgid "Local passphrase"
 msgstr ""
 
-#: wmqtt.c:2124
+#: wmqtt.c:2128
 msgid ""
 "Your keys and history are protected by a passphrase,\n"
 "asked for when WMQtt starts."
 msgstr ""
 
-#: wmqtt.c:2125
+#: wmqtt.c:2129
 msgid "Change it"
 msgstr ""
 
-#: wmqtt.c:2125
+#: wmqtt.c:2129
 msgid "Remove it"
 msgstr ""
 
-#: wmqtt.c:2127
+#: wmqtt.c:2131
 msgid ""
 "Protect your keys, room keys, name book and history on disk\n"
 "with a passphrase, asked for when WMQtt starts. Received files\n"
 "are not included. If you forget it, nothing can be recovered."
 msgstr ""
 
-#: wmqtt.c:2129
+#: wmqtt.c:2133
 msgid "Set one"
 msgstr ""
 
-#: wmqtt.c:2134
+#: wmqtt.c:2138
 msgid "New passphrase (8 characters or more):"
 msgstr ""
 
-#: wmqtt.c:2138
+#: wmqtt.c:2142
 msgid "The two did not match. Nothing changed."
 msgstr ""
 
-#: wmqtt.c:2143
+#: wmqtt.c:2147
 msgid "Removed: files are plain again."
 msgstr ""
 
-#: wmqtt.c:2143
+#: wmqtt.c:2147
 msgid "Done: everything is sealed with it."
 msgstr ""
 
-#: wmqtt.c:2178
+#: wmqtt.c:2182
 msgid ""
 "MQTT 5 chat for Window Maker.\n"
 "\n"
@@ -346,497 +346,497 @@ msgid ""
 "pictures in the conversation, sounds and notifications."
 msgstr ""
 
-#: wmqtt.c:2231
+#: wmqtt.c:2235
 msgid "Status text"
 msgstr ""
 
-#: wmqtt.c:2231
+#: wmqtt.c:2235
 msgid "Shown next to your name (empty to clear):"
 msgstr ""
 
-#: wmqtt.c:2231 wmqtt.c:2511
+#: wmqtt.c:2235 wmqtt.c:2515
 msgid "Set"
 msgstr ""
 
-#: wmqtt.c:2241
+#: wmqtt.c:2245
 msgid "New poll"
 msgstr ""
 
-#: wmqtt.c:2241
+#: wmqtt.c:2245
 msgid ""
 "Question and 2 to 10 options, separated by |\n"
 "for example: Lunch where? | pizza | tacos | noodles"
 msgstr ""
 
-#: wmqtt.c:2242
+#: wmqtt.c:2246
 msgid "Ask"
 msgstr ""
 
-#: wmqtt.c:2251
+#: wmqtt.c:2255
 msgid "Vote"
 msgstr ""
 
-#: wmqtt.c:2251
+#: wmqtt.c:2255
 msgid "Your choice in the last poll (its number):"
 msgstr ""
 
-#: wmqtt.c:2299
+#: wmqtt.c:2303
 msgid "Account"
 msgstr ""
 
-#: wmqtt.c:2299
+#: wmqtt.c:2303
 msgid "You are not using an account on this broker (no user name in Connect)."
 msgstr ""
 
-#: wmqtt.c:2305 wmqtt.c:2312
+#: wmqtt.c:2309 wmqtt.c:2316
 msgid "Delete my account"
 msgstr ""
 
-#: wmqtt.c:2305 wmqtt.c:2312 wmqtt.c:2320
+#: wmqtt.c:2309 wmqtt.c:2316 wmqtt.c:2324
 msgid "Change password"
 msgstr ""
 
-#: wmqtt.c:2305
+#: wmqtt.c:2309
 msgid "Current password:"
 msgstr ""
 
-#: wmqtt.c:2313
+#: wmqtt.c:2317
 msgid "Your account is deleted."
 msgstr ""
 
-#: wmqtt.c:2313
+#: wmqtt.c:2317
 msgid "Your password is changed."
 msgstr ""
 
-#: wmqtt.c:2320
+#: wmqtt.c:2324
 msgid "The two new passwords did not match."
 msgstr ""
 
-#: wmqtt.c:2331
+#: wmqtt.c:2335
 msgid "Ignore someone"
 msgstr ""
 
-#: wmqtt.c:2331
+#: wmqtt.c:2335
 msgid "Stop ignoring"
 msgstr ""
 
-#: wmqtt.c:2332
+#: wmqtt.c:2336
 msgid "Hide everything from (nickname):"
 msgstr ""
 
-#: wmqtt.c:2332
+#: wmqtt.c:2336
 msgid "Show again (nickname):"
 msgstr ""
 
-#: wmqtt.c:2339
+#: wmqtt.c:2343
 msgid "Report someone"
 msgstr ""
 
-#: wmqtt.c:2339
+#: wmqtt.c:2343
 msgid ""
 "Nickname, then why (their last lines in this\n"
 "conversation go along to the moderators):"
 msgstr ""
 
-#: wmqtt.c:2340
+#: wmqtt.c:2344
 msgid "Report"
 msgstr ""
 
-#: wmqtt.c:2355 wmqtt.c:2357
+#: wmqtt.c:2359 wmqtt.c:2361
 msgid "Your picture"
 msgstr ""
 
-#: wmqtt.c:2355
+#: wmqtt.c:2359
 msgid "Set. Others see it next to your name."
 msgstr ""
 
-#: wmqtt.c:2357 wmqtt.c:2374
+#: wmqtt.c:2361 wmqtt.c:2378
 msgid "That picture could not be read or sent."
 msgstr ""
 
-#: wmqtt.c:2366 wmqtt.c:2374
+#: wmqtt.c:2370 wmqtt.c:2378
 msgid "Add a sticker"
 msgstr ""
 
-#: wmqtt.c:2387
+#: wmqtt.c:2391
 msgid "Lock this room"
 msgstr ""
 
-#: wmqtt.c:2388
+#: wmqtt.c:2392
 msgid ""
 "From now on, messages in this room are sealed with a key\n"
 "only the people you invite will have.\n"
 "Whoever has the key can invite others and change the key."
 msgstr ""
 
-#: wmqtt.c:2389
+#: wmqtt.c:2393
 msgid "Lock"
 msgstr ""
 
-#: wmqtt.c:2393
+#: wmqtt.c:2397
 msgid "Invite to a locked room"
 msgstr ""
 
-#: wmqtt.c:2393
+#: wmqtt.c:2397
 msgid "Give the room key to (nickname):"
 msgstr ""
 
-#: wmqtt.c:2393
+#: wmqtt.c:2397
 msgid "Invite"
 msgstr ""
 
-#: wmqtt.c:2402
+#: wmqtt.c:2406
 msgid "Change the room key"
 msgstr ""
 
-#: wmqtt.c:2403
+#: wmqtt.c:2407
 msgid ""
 "Leave these people out of the new key (names, or empty to just change it):"
 msgstr ""
 
-#: wmqtt.c:2403
+#: wmqtt.c:2407
 msgid "Change key"
 msgstr ""
 
-#: wmqtt.c:2420 wmqtt.c:2424
+#: wmqtt.c:2424 wmqtt.c:2428
 msgid "Verify someone"
 msgstr ""
 
-#: wmqtt.c:2420
+#: wmqtt.c:2424
 msgid "Nickname:"
 msgstr ""
 
-#: wmqtt.c:2420
+#: wmqtt.c:2424
 msgid "Show code"
 msgstr ""
 
-#: wmqtt.c:2424
+#: wmqtt.c:2428
 msgid "This name is in use with an unexpected key."
 msgstr ""
 
-#: wmqtt.c:2424
+#: wmqtt.c:2428
 msgid "Nobody with that name has been seen."
 msgstr ""
 
-#: wmqtt.c:2445 wmqtt.c:2448 wmqtt.c:2467 wmqtt.c:2469
+#: wmqtt.c:2449 wmqtt.c:2452 wmqtt.c:2471 wmqtt.c:2473
 msgid "Identity copy"
 msgstr ""
 
-#: wmqtt.c:2445
+#: wmqtt.c:2449
 msgid ""
 "Saved. On the other computer: WMQtt > Identity > Use a copy.\n"
 "Anyone with the file and the passphrase can be you: keep both safe."
 msgstr ""
 
-#: wmqtt.c:2467
+#: wmqtt.c:2471
 msgid "Done. Quit and start WMQtt again to use it."
 msgstr ""
 
-#: wmqtt.c:2500
+#: wmqtt.c:2504
 msgid "Join or create a room"
 msgstr ""
 
-#: wmqtt.c:2500
+#: wmqtt.c:2504
 msgid "Room name (letters, digits, - and _):"
 msgstr ""
 
-#: wmqtt.c:2511
+#: wmqtt.c:2515
 msgid "Room topic"
 msgstr ""
 
-#: wmqtt.c:2511
+#: wmqtt.c:2515
 msgid "Topic line for this room:"
 msgstr ""
 
-#: wmqtt.c:2565 wmqtt.c:2575
+#: wmqtt.c:2569 wmqtt.c:2579
 msgid "Connection"
 msgstr ""
 
-#: wmqtt.c:2566 wmqtt.c:2592
+#: wmqtt.c:2570 wmqtt.c:2596
 msgid "Room"
 msgstr ""
 
-#: wmqtt.c:2567 wmqtt.c:2627
+#: wmqtt.c:2571 wmqtt.c:2631
 msgid "Status"
 msgstr ""
 
-#: wmqtt.c:2568
+#: wmqtt.c:2572
 msgid "Info..."
 msgstr ""
 
-#: wmqtt.c:2569
+#: wmqtt.c:2573
 msgid "Preferences..."
 msgstr ""
 
-#: wmqtt.c:2571
+#: wmqtt.c:2575
 msgid "Disconnect, keep session"
 msgstr ""
 
-#: wmqtt.c:2572
+#: wmqtt.c:2576
 msgid "Sign out, end session"
 msgstr ""
 
-#: wmqtt.c:2573
+#: wmqtt.c:2577
 msgid "Change password..."
 msgstr ""
 
-#: wmqtt.c:2574
+#: wmqtt.c:2578
 msgid "Delete my account..."
 msgstr ""
 
-#: wmqtt.c:2576
+#: wmqtt.c:2580
 msgid "Join or create..."
 msgstr ""
 
-#: wmqtt.c:2577
+#: wmqtt.c:2581
 msgid "Leave"
 msgstr ""
 
-#: wmqtt.c:2578
+#: wmqtt.c:2582
 msgid "Set topic..."
 msgstr ""
 
-#: wmqtt.c:2579
+#: wmqtt.c:2583
 msgid "Pin last message"
 msgstr ""
 
-#: wmqtt.c:2580
+#: wmqtt.c:2584
 msgid "Unpin"
 msgstr ""
 
-#: wmqtt.c:2581
+#: wmqtt.c:2585
 msgid "Send file..."
 msgstr ""
 
-#: wmqtt.c:2582
+#: wmqtt.c:2586
 msgid "Open in own window"
 msgstr ""
 
-#: wmqtt.c:2583
+#: wmqtt.c:2587
 msgid "Lock room..."
 msgstr ""
 
-#: wmqtt.c:2584
+#: wmqtt.c:2588
 msgid "Invite to locked room..."
 msgstr ""
 
-#: wmqtt.c:2585
+#: wmqtt.c:2589
 msgid "Change room key..."
 msgstr ""
 
-#: wmqtt.c:2586
+#: wmqtt.c:2590
 msgid "Key holders"
 msgstr ""
 
-#: wmqtt.c:2587
+#: wmqtt.c:2591
 msgid "Room directory..."
 msgstr ""
 
-#: wmqtt.c:2588
+#: wmqtt.c:2592
 msgid "New poll..."
 msgstr ""
 
-#: wmqtt.c:2589
+#: wmqtt.c:2593
 msgid "Add a sticker..."
 msgstr ""
 
-#: wmqtt.c:2590
+#: wmqtt.c:2594
 msgid "Stickers here"
 msgstr ""
 
-#: wmqtt.c:2591
+#: wmqtt.c:2595
 msgid "Emoji you can type"
 msgstr ""
 
-#: wmqtt.c:2593 wmqtt.c:2599 wmqtt.c:2850
+#: wmqtt.c:2597 wmqtt.c:2603 wmqtt.c:2854
 msgid "People"
 msgstr ""
 
-#: wmqtt.c:2594
+#: wmqtt.c:2598
 msgid "Who is online"
 msgstr ""
 
-#: wmqtt.c:2595
+#: wmqtt.c:2599
 msgid "Verify someone..."
 msgstr ""
 
-#: wmqtt.c:2596
+#: wmqtt.c:2600
 msgid "Ignore someone..."
 msgstr ""
 
-#: wmqtt.c:2597
+#: wmqtt.c:2601
 msgid "Stop ignoring..."
 msgstr ""
 
-#: wmqtt.c:2598
+#: wmqtt.c:2602
 msgid "Report someone..."
 msgstr ""
 
-#: wmqtt.c:2600 wmqtt.c:2607
+#: wmqtt.c:2604 wmqtt.c:2611
 msgid "Identity"
 msgstr ""
 
-#: wmqtt.c:2601
+#: wmqtt.c:2605
 msgid "My computers"
 msgstr ""
 
-#: wmqtt.c:2602
+#: wmqtt.c:2606
 msgid "Copy for another computer..."
 msgstr ""
 
-#: wmqtt.c:2603
+#: wmqtt.c:2607
 msgid "Use a copy..."
 msgstr ""
 
-#: wmqtt.c:2604
+#: wmqtt.c:2608
 msgid "Local passphrase..."
 msgstr ""
 
-#: wmqtt.c:2605
+#: wmqtt.c:2609
 msgid "Set my picture..."
 msgstr ""
 
-#: wmqtt.c:2606
+#: wmqtt.c:2610
 msgid "Remove my picture"
 msgstr ""
 
-#: wmqtt.c:2608 wmqtt.c:2621
+#: wmqtt.c:2612 wmqtt.c:2625
 msgid "Message"
 msgstr ""
 
-#: wmqtt.c:2609
+#: wmqtt.c:2613
 msgid "Reply..."
 msgstr ""
 
-#: wmqtt.c:2610
+#: wmqtt.c:2614
 msgid "React..."
 msgstr ""
 
-#: wmqtt.c:2611
+#: wmqtt.c:2615
 msgid "Edit my last..."
 msgstr ""
 
-#: wmqtt.c:2612
+#: wmqtt.c:2616
 msgid "Delete my last"
 msgstr ""
 
-#: wmqtt.c:2613
+#: wmqtt.c:2617
 msgid "Remove someone's (moderators)..."
 msgstr ""
 
-#: wmqtt.c:2614
+#: wmqtt.c:2618
 msgid "Show thread"
 msgstr ""
 
-#: wmqtt.c:2615
+#: wmqtt.c:2619
 msgid "Vote..."
 msgstr ""
 
-#: wmqtt.c:2616
+#: wmqtt.c:2620
 msgid "Open last link"
 msgstr ""
 
-#: wmqtt.c:2617
+#: wmqtt.c:2621
 msgid "Record voice note"
 msgstr ""
 
-#: wmqtt.c:2618
+#: wmqtt.c:2622
 msgid "Stop and send voice note"
 msgstr ""
 
-#: wmqtt.c:2619
+#: wmqtt.c:2623
 msgid "Cancel recording"
 msgstr ""
 
-#: wmqtt.c:2620
+#: wmqtt.c:2624
 msgid "Play last voice note"
 msgstr ""
 
-#: wmqtt.c:2622
+#: wmqtt.c:2626
 msgid "Find in history..."
 msgstr ""
 
-#: wmqtt.c:2623
+#: wmqtt.c:2627
 msgid "Online"
 msgstr ""
 
-#: wmqtt.c:2624
+#: wmqtt.c:2628
 msgid "Away"
 msgstr ""
 
-#: wmqtt.c:2625
+#: wmqtt.c:2629
 msgid "Change nickname..."
 msgstr ""
 
-#: wmqtt.c:2626
+#: wmqtt.c:2630
 msgid "Set status text..."
 msgstr ""
 
-#: wmqtt.c:2628
+#: wmqtt.c:2632
 msgid "Wire inspector"
 msgstr ""
 
-#: wmqtt.c:2629
+#: wmqtt.c:2633
 msgid "Hide"
 msgstr ""
 
-#: wmqtt.c:2630 wmqtt.c:2831
+#: wmqtt.c:2634 wmqtt.c:2835
 msgid "Quit"
 msgstr ""
 
-#: wmqtt.c:2820
+#: wmqtt.c:2824
 msgid "Unlock WMQtt"
 msgstr ""
 
-#: wmqtt.c:2820
+#: wmqtt.c:2824
 msgid "Wrong passphrase. Local passphrase:"
 msgstr ""
 
-#: wmqtt.c:2820
+#: wmqtt.c:2824
 msgid "Local passphrase:"
 msgstr ""
 
-#: wmqtt.c:2831 wmqtt.c:2842 wmqtt.c:2843
+#: wmqtt.c:2835 wmqtt.c:2846 wmqtt.c:2847
 msgid "WMQtt"
 msgstr ""
 
-#: wmqtt.c:2831
+#: wmqtt.c:2835
 msgid ""
 "Your identity file (~/GNUstep/Library/WMQtt/identity.key) cannot be read."
 msgstr ""
 
-#: wmqtt.c:2848
+#: wmqtt.c:2852
 msgid "Rooms and chats"
 msgstr ""
 
-#: wmqtt.c:2859
+#: wmqtt.c:2863
 msgid "Wire"
 msgstr ""
 
-#: wmqtt.c:2875
+#: wmqtt.c:2879
 msgid "Keep"
 msgstr ""
 
-#: wmqtt.c:2876
+#: wmqtt.c:2880
 msgid "Burn in 15 s"
 msgstr ""
 
-#: wmqtt.c:2877
+#: wmqtt.c:2881
 msgid "Burn in 1 min"
 msgstr ""
 
-#: wmqtt.c:2878
+#: wmqtt.c:2882
 msgid "Burn in 10 min"
 msgstr ""
 
-#: wmqtt.c:2882
+#: wmqtt.c:2886
 msgid "Send"
 msgstr ""
 
-#: wmqtt.c:2889
+#: wmqtt.c:2893
 msgid "WMQtt wire inspector"
 msgstr ""
 
-#: wmqtt.c:2893
+#: wmqtt.c:2897
 msgid "Broker capabilities appear here after CONNACK."
 msgstr ""
