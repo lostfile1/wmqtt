@@ -88,7 +88,7 @@ Packages:
   clients) and `wmqtt-server` (archive, sign-up, admin and their systemd
   units). GitHub Actions builds them too: see the run's artifacts.
 - **Arch**: `packaging/arch/PKGBUILD` builds the same two packages from the
-  `v0.9` tag (`makepkg -si` in that folder).
+  `v0.9.1` tag (`makepkg -si` in that folder).
 - **systemd** without a package: `sudo make install install-services
   PREFIX=/usr` installs `wmqtt-signup.service`, `wmqtt-archive@.service`,
   `wmqtt-status@.service` and `wmqtt-backup.timer` (see "Running the
@@ -371,7 +371,9 @@ given `--claim-name`.
   right-click shows every joined room. It uses the window client's settings
   and identity as a quiet computer of its own, so nobody sees it online.
 - **Close hides, it does not quit**: the session stays connected and the icon
-  keeps counting. Quit from the app menu or the icon menu.
+  keeps counting. Quit from the app menu or the icon menu. Under another
+  window manager there is no app icon to come back from, so the close button
+  quits; Preferences > "The close button quits" makes it quit everywhere.
 - **Start hidden**: with this preference on, WMQtt starts as just its app
   icon. With Dock autolaunch it behaves like a dockapp.
 - **Rooms in their own windows**: Room > "Open in own window" tears the

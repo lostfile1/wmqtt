@@ -1,4 +1,4 @@
-.TH WMQTT 1 "December 2026" "wmqtt 0.9" "WMQtt manual"
+.TH WMQTT 1 "December 2026" "wmqtt 0.9.1" "WMQtt manual"
 .SH NAME
 wmqtt \- MQTT 5 chat for the Window Maker desktop
 .SH SYNOPSIS
@@ -8,7 +8,7 @@ wmqtt \- MQTT 5 chat for the Window Maker desktop
 .B wmqtt
 is the window client of WMQtt, a chat system built on MQTT 5. Rooms, direct messages, presence, receipts, threads, polls, files, pictures, stickers and voice notes travel as MQTT topics through any MQTT 5 broker such as Mosquitto. Messages are signed; direct messages are forward secret; rooms are sealed with the space passphrase or, when locked, with their own key.
 .PP
-It runs as a GNUstep-style application: the appicon shows unread messages and connection state, the menu holds every action, settings live in ~/GNUstep/Defaults/WMQtt.
+It runs as a GNUstep-style application: the appicon shows unread messages and connection state, the menu holds every action, settings live in ~/GNUstep/Defaults/WMQtt. Under Window Maker the close button hides the window to the appicon; under other window managers, or with the preference \(lqThe close button quits\(rq, it quits.
 .PP
 The Connect window offers server presets (the WMQtt demo server, the lines of the servers files) and a Create account button for brokers running \fBwmqtt-signup\fR(1). The Connection menu changes the account password or deletes the account; the People menu ignores, unignores and reports people to the moderators; Identity sets your picture; Room adds stickers that \fI:name:\fR in a message shows.
 .PP

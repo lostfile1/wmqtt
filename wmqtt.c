@@ -16,6 +16,7 @@
 #include <WINGs/WINGs.h>
 #include <WMaker.h>
 #include <X11/Xutil.h>
+#include <X11/Xatom.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -162,7 +163,7 @@ static int prefStartHidden, prefLiveIcon = 1, prefTicker = 1, prefQuiet, prefSpe
 static char prefSpeakCmd[200] = "zack --voice robot";
 static int serverChosen;	/* settings from before, or a server picked since: the first-run guide is done */
 
-static int prefSounds = 1, prefSoundAll, prefNotify, prefImages = 1, prefShowLeft = 1, prefSpell = 1;
+static int prefSounds = 1, prefSoundAll, prefNotify, prefImages = 1, prefShowLeft = 1, prefSpell = 1, prefCloseQuits;
 static char prefSoundCmd[200];	/* empty: the first of paplay, pw-play, aplay found */
 static pid_t speaker;
 static char lastLine[160];	/* newest incoming line, scrolled through the app icon */
@@ -1230,6 +1231,7 @@ static void loadDefaults(void)
 		wq_share_seen = WMGetUDBoolForKey(ud, "ShareSeen");
 	if (WMGetUDObjectForKey(ud, "SpellCheck"))
 		prefSpell = WMGetUDBoolForKey(ud, "SpellCheck");
+	prefCloseQuits = WMGetUDBoolForKey(ud, "CloseQuits");
 	if (!*myNick)
 		level(myNick, sizeof myNick, getenv("USER") ? getenv("USER") : "guest", 0);
 	WMPropList *rooms = WMGetUDObjectForKey(ud, "Rooms");
@@ -1271,6 +1273,7 @@ static void saveDefaults(void)
 	WMSetUDBoolForKey(ud, prefShowLeft, "ListLeftRooms");
 	WMSetUDBoolForKey(ud, wq_share_seen, "ShareSeen");
 	WMSetUDBoolForKey(ud, prefSpell, "SpellCheck");
+	WMSetUDBoolForKey(ud, prefCloseQuits, "CloseQuits");
 	if (*cfgCA)
 		WMSetUDStringForKey(ud, cfgCA, "CAFile");
 	else
@@ -1704,7 +1707,7 @@ static void acceptDrops(WMView *v)
 /* -------------------------------------------------------------- preferences */
 
 static WMWindow *prefWin;
-static WMButton *pHidden, *pLive, *pTicker, *pQuiet, *pSpeak, *pSounds, *pSoundAll, *pNotify, *pImages, *pShowLeft, *pSeen, *pSpell;
+static WMButton *pHidden, *pLive, *pTicker, *pQuiet, *pSpeak, *pSounds, *pSoundAll, *pNotify, *pImages, *pShowLeft, *pSeen, *pSpell, *pCloseQuits;
 static WMTextField *pSoundCmd;
 static WMTextField *pCA, *pSpeakCmd;
 
@@ -1729,6 +1732,7 @@ static void prefSave(WMWidget *w, void *d)
 	prefShowLeft = WMGetButtonSelected(pShowLeft);
 	wq_share_seen = WMGetButtonSelected(pSeen);
 	prefSpell = WMGetButtonSelected(pSpell);
+	prefCloseQuits = WMGetButtonSelected(pCloseQuits);
 	scopy(prefSoundCmd, sizeof prefSoundCmd, WMGetTextFieldText(pSoundCmd));
 	scopy(prefSpeakCmd, sizeof prefSpeakCmd, WMGetTextFieldText(pSpeakCmd));
 	scopy(cfgCA, sizeof cfgCA, WMGetTextFieldText(pCA));
@@ -1755,7 +1759,7 @@ static void showPrefs(void)
 	if (!prefWin) {
 		prefWin = WMCreatePanelWithStyleForWindow(win, "preferences", WMTitledWindowMask | WMClosableWindowMask);
 		WMSetWindowTitle(prefWin, _("WMQtt preferences"));
-		WMResizeWidget(prefWin, 420, 548);
+		WMResizeWidget(prefWin, 420, 572);
 		WMSetWindowCloseAction(prefWin, prefCancel, NULL);
 		pHidden = prefSwitch("Start hidden: only the app icon, until you double-click it", 14, prefStartHidden);
 		pLive = prefSwitch("Live app icon with status and counts (from the next start)", 40, prefLiveIcon);
@@ -1787,27 +1791,28 @@ static void showPrefs(void)
 		pShowLeft = prefSwitch("List rooms I have left, marked (not joined)", 332, prefShowLeft);
 		pSeen = prefSwitch("Let rooms see how far I have read (\"seen by\")", 356, wq_share_seen);
 		pSpell = prefSwitch("Check spelling as I type (needs hunspell)", 380, prefSpell);
+		pCloseQuits = prefSwitch("The close button quits (instead of hiding to the app icon)", 404, prefCloseQuits);
 		WMLabel *l = WMCreateLabel(prefWin);
 		WMSetLabelText(l, _("CA file for a broker with a private TLS certificate:"));
-		WMMoveWidget(l, 16, 414);
+		WMMoveWidget(l, 16, 438);
 		WMResizeWidget(l, 388, 18);
 		pCA = WMCreateTextField(prefWin);
-		WMMoveWidget(pCA, 16, 436);
+		WMMoveWidget(pCA, 16, 460);
 		WMResizeWidget(pCA, 388, 22);
 		WMLabel *note = WMCreateLabel(prefWin);
 		WMSetLabelFont(note, fSmall);
 		WMSetLabelTextColor(note, cGray);
 		WMSetLabelText(note, _("Your own sounds: ~/GNUstep/Library/WMQtt/sounds/<name>.wav"));
-		WMMoveWidget(note, 16, 466);
+		WMMoveWidget(note, 16, 490);
 		WMResizeWidget(note, 388, 16);
 		WMButton *cancel = WMCreateCommandButton(prefWin);
 		WMSetButtonText(cancel, _("Cancel"));
-		WMMoveWidget(cancel, 228, 508);
+		WMMoveWidget(cancel, 228, 532);
 		WMResizeWidget(cancel, 84, 26);
 		WMSetButtonAction(cancel, prefCancel, NULL);
 		WMButton *save = WMCreateCommandButton(prefWin);
 		WMSetButtonText(save, _("Save"));
-		WMMoveWidget(save, 320, 508);
+		WMMoveWidget(save, 320, 532);
 		WMResizeWidget(save, 84, 26);
 		WMSetButtonAction(save, prefSave, NULL);
 		WMRealizeWidget(prefWin);
@@ -1826,6 +1831,7 @@ static void showPrefs(void)
 	WMSetButtonSelected(pShowLeft, prefShowLeft);
 	WMSetButtonSelected(pSeen, wq_share_seen);
 	WMSetButtonSelected(pSpell, prefSpell);
+	WMSetButtonSelected(pCloseQuits, prefCloseQuits);
 	WMSetTextFieldText(pSoundCmd, prefSoundCmd);
 	WMSetTextFieldText(pCA, cfgCA);
 	WMMapWidget(prefWin);
@@ -3063,11 +3069,32 @@ static void focusHandler(XEvent *ev, void *d)
 	}
 }
 
+/* Window Maker announces itself with a noticeboard window on the root window */
+static int windowMakerRunning(void)
+{
+	Display *dpy = WMScreenDisplay(scr);
+	Atom nb = XInternAtom(dpy, "_WINDOWMAKER_NOTICEBOARD", True);
+	if (nb == None)
+		return 0;
+	Atom type;
+	int format;
+	unsigned long n, after;
+	unsigned char *data = NULL;
+	int ok = XGetWindowProperty(dpy, DefaultRootWindow(dpy), nb, 0, 1, False, XA_WINDOW, &type, &format, &n, &after, &data) == Success &&
+		 type == XA_WINDOW && n == 1;
+	if (data)
+		XFree(data);
+	return ok;
+}
+
 static void closeMain(WMWidget *w, void *d)
 {
 	(void)w; (void)d;
-	if (appctx)
-		WMHideApplication(appctx);	/* closing hides; the app icon keeps counting */
+	/* Under Window Maker closing hides to the app icon, which keeps counting and
+	 * brings the window back.  Elsewhere there is no app icon to come back from,
+	 * so it quits, as it does when the preference says so. */
+	if (appctx && !prefCloseQuits && windowMakerRunning())
+		WMHideApplication(appctx);
 	else
 		quit();
 }
