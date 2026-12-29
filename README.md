@@ -12,7 +12,13 @@ reply to and react to messages, send files up to 100 MB, see pictures right in
 the conversation, and rooms can be private, read-only or moderated. The window
 client has sound effects and desktop notifications.
 
-0.8 is about running a server for other people: ignore and report, timed
+0.9 adds a first-run guide, spell checking (with hunspell), saving a
+conversation as text, HTML or JSON, lines you type while the connection is
+down that wait and go out once it is back, "seen by" in rooms, a history of
+key changes, an archive browser that goes back day by day, and unit tests for
+the core.
+
+0.8 was about running a server for other people: ignore and report, timed
 bans and server-wide moderators, flood protection on both ends, password
 change and account deletion, emoji shortcodes, room stickers, profile
 pictures, unread counts that follow you between computers, a status page,
@@ -38,11 +44,13 @@ Zack voice).
 | `wmqtt-admin` | tool: private rooms, read-only rooms, members, moderators and bans |
 | `wmqtt-status` | service: an HTML status page for a space |
 
-Each has a man page (`man wmqtt-signup`) and answers `--version`.
+Each has a man page (`man wmqtt-signup`) and answers `--version`. On the
+first start, the window client opens a short guide: pick a server (the demo
+server is first), a nickname and whether to make an account, and you are in.
 
 Tested with Window Maker 0.96 and Mosquitto 2.0.18 over plain TCP and TLS,
 with and without broker accounts, and across two bridged brokers.
-`make test` runs 124 end-to-end checks, and GitHub Actions runs them on every push.
+`make test` runs 51 unit tests of the core and 136 end-to-end checks, and GitHub Actions runs them on every push.
 
 **0.8 talks to 0.7.** 0.7 clients don't show stickers, pictures or read
 marks, and can't receive reports. On a server with accounts, run
@@ -80,7 +88,7 @@ Packages:
   clients) and `wmqtt-server` (archive, sign-up, admin and their systemd
   units). GitHub Actions builds them too: see the run's artifacts.
 - **Arch**: `packaging/arch/PKGBUILD` builds the same two packages from the
-  `v0.8.1` tag (`makepkg -si` in that folder).
+  `v0.9` tag (`makepkg -si` in that folder).
 - **systemd** without a package: `sudo make install install-services
   PREFIX=/usr` installs `wmqtt-signup.service`, `wmqtt-archive@.service`,
   `wmqtt-status@.service` and `wmqtt-backup.timer` (see "Running the
@@ -199,6 +207,47 @@ take your picture away on other people's screens.
 Reading a conversation on one computer sends a read mark (retained, sealed
 so only your identity can read it); your other computers, `wmqtt-term` and
 `wmqtt-dock` lower their counts to match.
+
+### "Seen by"
+
+In a room, the newest line shows who has read that far ("seen by alice,
+bob"); `/seen` says the same. Each mark is signed and retained on
+`room/<r>/seen/<uid>`. Preferences > "Let rooms see how far I have read"
+(or `/seenmarks off`) keeps yours to yourself.
+
+### When the connection drops
+
+Lines you type while WMQtt is reconnecting are shown as "waiting" and go out,
+in order and at the usual pace, once the connection is back (up to 100 of
+them). `wmqtt-say` waits for them too, up to a minute.
+
+### Saving a conversation
+
+Room > Save conversation... (or `/export [txt|html|json] [file]`) writes what
+is loaded of a conversation to a file: plain text to read, HTML to share, JSON
+for other programs.
+
+### Key changes
+
+When a name you know turns up with another key, WMQtt warns you and keeps a
+note of it: when, which keys, and what you did about it (accepted it,
+verified it, or the broker's account for the name says so). People > Key
+changes, or `/keys [nick]`, shows the history.
+
+### The archive, day by day
+
+Room > Browse the archive... shows one day of a room at a time, asked from
+the server's `wmqtt-archive` (archives from 0.9 on answer a single day; older
+ones send their newest lines). Use < and > or type a date.
+
+### Spelling
+
+With hunspell installed (`libhunspell-1.7-0` and a dictionary such as
+`hunspell-en-us`), misspelled words show above the input with a suggestion as
+you type; Message > Fix spelling... picks a correction for each, or adds the
+word to your own list (`~/GNUstep/Library/WMQtt/words`). WMQtt loads hunspell
+when it starts, so it works without it too. The dictionary follows your
+language; it can be turned off in Preferences.
 
 ### Translations
 

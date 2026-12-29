@@ -89,7 +89,7 @@ static void dec(char *s)
 
 typedef struct {
 	char props[6000];	/* k=v&k=v, encoded */
-	char mid[24], ts[24], since[24];
+	char mid[24], ts[24], since[24], until[24];
 	int skip;		/* burning messages are not archived */
 	int isFile;
 	long size;		/* a big file's whole size */
@@ -168,6 +168,8 @@ static void readHdr(const mosquitto_property *props, Hdr *h)
 			level(h->ts, sizeof h->ts, v);
 		else if (!strcmp(k, "since"))
 			level(h->since, sizeof h->since, v);
+		else if (!strcmp(k, "until"))	/* a client browsing one day */
+			level(h->until, sizeof h->until, v);
 		else if (!strcmp(k, "burn"))
 			h->skip = 1;
 		else if (!strcmp(k, "file"))
@@ -253,7 +255,7 @@ static void replay(struct mosquitto *m, const struct mosquitto_message *msg, con
 		free(corr);
 		return;
 	}
-	long since = atol(h.since);
+	long since = atol(h.since), until = atol(h.until);
 	snprintf(path, sizeof path, "%s/%s.log", dir, room);
 	FILE *f = fopen(path, "r");
 	/* first pass: where the newest lines start (files make lines big, so they are not kept in memory) */
@@ -264,7 +266,7 @@ static void replay(struct mosquitto *m, const struct mosquitto_message *msg, con
 	long at = 0;
 	ssize_t got;
 	while (f && (got = getline(&line, &cap, f)) > 0) {
-		if (!strncmp(line, "v2\t", 3) && atol(line + 3) > since)	/* older versions' lines are not replayed */
+		if (!strncmp(line, "v2\t", 3) && atol(line + 3) > since && (!until || atol(line + 3) <= until))	/* older versions' lines are not replayed */
 			ring[n++ % REPLAY_MAX] = at;
 		at += got;
 	}

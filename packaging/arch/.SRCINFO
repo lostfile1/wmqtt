@@ -1,6 +1,6 @@
 pkgbase = wmqtt
 	pkgdesc = MQTT 5 chat for the Window Maker desktop
-	pkgver = 0.8.1
+	pkgver = 0.9
 	pkgrel = 1
 	url = https://github.com/lostfile1/wmqtt
 	arch = x86_64
@@ -14,7 +14,7 @@ pkgbase = wmqtt
 	makedepends = libx11
 	makedepends = ncurses
 	makedepends = gettext
-	source = wmqtt::git+https://github.com/lostfile1/wmqtt.git#tag=v0.8.1
+	source = wmqtt::git+https://github.com/lostfile1/wmqtt.git#tag=v0.9
 	sha256sums = SKIP
 
 pkgname = wmqtt
@@ -28,6 +28,7 @@ pkgname = wmqtt
 	optdepends = pipewire: pw-play for sound effects
 	optdepends = alsa-utils: aplay for sound effects
 	optdepends = libnotify: desktop notifications
+	optdepends = hunspell: spell checking (with a dictionary such as hunspell-en_us)
 	optdepends = zack: speaking lines aloud and the voice bot (github.com/lostfile1/zack)
 	optdepends = opus-tools: smaller voice notes
 	optdepends = xdg-utils: opening links

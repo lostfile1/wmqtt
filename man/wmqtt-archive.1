@@ -1,4 +1,4 @@
-.TH WMQTT-ARCHIVE 1 "December 2026" "wmqtt 0.8.1" "WMQtt manual"
+.TH WMQTT-ARCHIVE 1 "December 2026" "wmqtt 0.9" "WMQtt manual"
 .SH NAME
 wmqtt-archive \- keep WMQtt room history on the server
 .SH SYNOPSIS
@@ -6,7 +6,7 @@ wmqtt-archive \- keep WMQtt room history on the server
 \fB\-s\fR \fIspace\fR [\fIconnection options\fR] [\fIoptions\fR]
 .SH DESCRIPTION
 .B wmqtt-archive
-stores every room message of a space and answers history requests, so people who were away can catch up. It never sees the plain text of sealed rooms.
+stores every room message of a space and answers history requests, so people who were away can catch up. It never sees the plain text of sealed rooms. A request may ask for a date range (since and until), which the window client's archive browser uses to show one day at a time.
 .SH OPTIONS
 .TP
 \fB\-h\fR \fIhost\fR

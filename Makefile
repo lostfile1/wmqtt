@@ -50,8 +50,14 @@ wmqtt-signup: wmqtt-signup.c wmqtt-core.o wmqtt-core.h
 wmqtt-admin: wmqtt-admin.c wmqtt-version.h
 	$(CC) $(CFLAGS) $(MOSQ_CFLAGS) -o $@ $< $(MOSQ_LIBS)
 
-test: all
+test: all check
 	./tests/run.sh
+
+tests/unit: tests/unit.c wmqtt-core.c wmqtt-core.h wmqtt-version.h
+	$(CC) $(CFLAGS) -Wno-unused-function $(MOSQ_CFLAGS) -o $@ tests/unit.c $(CORE_LIBS)
+
+check: tests/unit
+	./tests/unit
 
 LINGUAS = $(shell cat po/LINGUAS)
 MANPAGES = $(wildcard man/*.1)
@@ -89,6 +95,6 @@ install-services: wmqtt-signup wmqtt-archive wmqtt-status
 	install -Dm644 packaging/systemd/archive.env.example $(DESTDIR)$(PREFIX)/share/doc/wmqtt/archive.env.example
 
 clean:
-	rm -f $(PROGRAMS) *.o *.tmp po/*.mo
+	rm -f $(PROGRAMS) *.o *.tmp po/*.mo tests/unit
 
-.PHONY: all test install install-services clean translations update-po
+.PHONY: all test check install install-services clean translations update-po

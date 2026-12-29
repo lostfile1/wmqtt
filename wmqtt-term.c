@@ -377,8 +377,17 @@ static void layoutConv(Conv *c, int w)
 		if (m->burnAt)
 			snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " burns in %lds", (long)(m->burnAt - now));
 		if (m->mine)
-			strcat(buf, m->acked < 0 ? (m->refusedWhy == MQTT_RC_NOT_AUTHORIZED ? " not allowed here" : " refused") :
+			strcat(buf, m->waiting ? " waiting for the connection" :
+			       m->acked < 0 ? (m->refusedWhy == MQTT_RC_NOT_AUTHORIZED ? " not allowed here" : " refused") :
 			       !m->acked ? " sending" : m->nrecv ? " delivered" : " sent");
+		if (c->isRoom && !m->sys) {	/* under the newest line: who has read this far */
+			int last = 1;
+			for (int k = i + 1; k < c->n && last; k++)
+				last = c->m[k].sys;
+			char who[200];
+			if (last && wq_seen_by(c, m, who, sizeof who))
+				snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " seen by %s", who);
+		}
 		if (*buf)
 			p[np++] = (Piece){ wide(buf), A_DIM, 0 };
 		int nrep = *m->mid && !*m->ref ? wq_replies(c, m->mid) : 0;

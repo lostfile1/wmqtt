@@ -1,4 +1,4 @@
-.TH WMQTT-SAY 1 "December 2026" "wmqtt 0.8.1" "WMQtt manual"
+.TH WMQTT-SAY 1 "December 2026" "wmqtt 0.9" "WMQtt manual"
 .SH NAME
 wmqtt-say \- send to and listen on WMQtt from scripts
 .SH SYNOPSIS
@@ -6,7 +6,7 @@ wmqtt-say \- send to and listen on WMQtt from scripts
 [\fIconnection options\fR] [\fB\-r\fR \fIroom\fR]... [\fB\-t\fR \fInick\fR] [\fIoptions\fR] [\fItext\fR...]
 .SH DESCRIPTION
 .B wmqtt-say
-sends a message, file or command to rooms or a person, or listens and prints what arrives. With no text it sends each line of standard input, paced to two messages a second. It also creates accounts, changes their password and deletes them on brokers running \fBwmqtt-signup\fR(1).
+sends a message, file or command to rooms or a person, or listens and prints what arrives. With no text it sends each line of standard input, paced to two messages a second. If the connection drops while it sends, lines wait and go out once it is back; it waits up to a minute for them and exits 3 if they could not be delivered. It also creates accounts, changes their password and deletes them on brokers running \fBwmqtt-signup\fR(1).
 .SH OPTIONS
 .TP
 \fB\-h\fR \fIhost\fR

@@ -66,6 +66,7 @@ typedef struct {
 	int poll;		/* a poll with this many options: text is "question | option | option..." */
 	struct Vote { char uid[20]; char nick[40]; int choice; } *votes;
 	int nvotes;
+	int waiting;		/* typed while the connection was down: goes out on reconnect */
 } Msg;
 
 typedef struct {
@@ -84,6 +85,10 @@ typedef struct {
 	char typing[40];
 	time_t typingUntil;
 	void *ui;		/* free for the client, e.g. a window of its own */
+	struct SeenMark { char uid[20], nick[40]; time_t ts; } seenBy[48];	/* how far others in a room have read */
+	int nseenBy;
+	time_t seenSent;	/* the last seen mark we published here */
+	time_t histFrom;	/* the history file goes back further than this: older replays are not written again */
 } Conv;
 
 /* one computer of a person: each has its own presence and prekey */
@@ -139,6 +144,7 @@ extern char myDevice[12];	/* this computer's id, kept beside the identity */
 extern char wq_device_tag[8];
 extern char myNote[100];		/* our status text */
 extern int wq_share_rooms;		/* tell others which public rooms we are in (default 1) */
+extern int wq_share_seen;		/* tell a room how far we have read in it (default 1) */
 extern int wq_claim_name;		/* bind our broker account name to our key (default 1) */
 extern int wq_names_enforced;		/* this broker enforces account names (wmqtt-signup --setup) */	/* added to the device id, e.g. for wmqtt-say --as-me next to the GUI */
 extern struct mosquitto *mosq;
@@ -248,6 +254,16 @@ int wq_set_avatar(const char *path);					/* NULL removes ours; 48 KB at most */
 
 /* sending pace: milliseconds until the next message may go (wmqtt-say waits this long) */
 int wq_rate_wait(void);
+/* messages typed while disconnected, waiting to go out (they show with waiting=1) */
+int wq_waiting(void);
+/* "alice, bob" who have read up to m in its room; returns how many */
+int wq_seen_by(Conv *c, const Msg *m, char *out, size_t n);
+/* a conversation to a file: format "txt", "html" or "json"; 1 when written */
+int wq_export(Conv *c, const char *path, const char *format);
+/* the history of key changes ("" for everyone), one line each, newest last */
+int wq_key_history(const char *nick, char *out, size_t n);
+/* ask the server's archive for what a room said between two times (one day, say) */
+int wq_request_range(Conv *c, time_t since, time_t until);
 /* services: the verified sender of a room message (1), whether it is a file piece,
  * its message id (24 bytes) and when it says it was signed */
 int wq_room_sender(const struct mosquitto_message *msg, const mosquitto_property *props, const char *room, char *uid, int *chunk,

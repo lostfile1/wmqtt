@@ -358,6 +358,9 @@ sleep 1.5
 check "a flood that only claims to be gina bans nobody"   "! grep -q 'banned' $T/signup.log"
 for i in $(seq 1 45); do echo "guard line $i"; done | WMQTT_TEST_UNPACED=1 WMQTT_PASSWORD=pw-gina-123 $BIN/wmqtt-say -p $P -u gina --dir $T/id-gina -n gina -r general > /dev/null 2>&1
 check "the flood guard locks out a flooding account"      "waitfor $T/signup.log 'banned gina for 10 minutes: flooding' 5 && ! WMQTT_PASSWORD=pw-gina-123 $BIN/wmqtt-say -p $P -u gina --dir $T/id-gina2 -n gina2 -r general hello > /dev/null 2>&1"
+$BIN/wmqtt-admin -p $P unban-expired > /dev/null 2>&1
+check "a ban is not lifted before its time"               "sleep 1; ! WMQTT_PASSWORD=pw-gina-123 $BIN/wmqtt-say -p $P -u gina --dir $T/id-gina2 -n gina2 -r general hello > /dev/null 2>&1"
+check "and bans list when they end"                        "$BIN/wmqtt-admin -p $P bans 2>/dev/null | grep -q \"^gina .*until \$(date -d @\$(( \$(date +%s) + 600 )) +%Y-%m-%d)\""
 $BIN/wmqtt-admin -p $P unban gina > /dev/null 2>&1
 check "and an admin can let it back in"                   "WMQTT_PASSWORD=pw-gina-123 $BIN/wmqtt-say -p $P -u gina --dir $T/id-gina2 -n gina2 -r general 'back again' > /dev/null 2>&1"
 $BIN/wmqtt-admin -p $P ban dave 2s testing bans > /dev/null 2>&1
@@ -391,6 +394,16 @@ SAY alice -r readroom --history --cmd /read > /dev/null 2>&1
 SAY bob -r readroom "after alice read" > /dev/null 2>&1
 check "read marks follow you to your other computer"      "WMQTT_PASSWORD=pw-alice-123 $BIN/wmqtt-say -p $P -u alice --dir $T/id-alice2 -n alice -r readroom --history --cmd /unread 2>/dev/null | grep -q 'Unread: #readroom 1$'"
 
+echo "== seen marks, export, key history"
+SAY carol -r readroom --history --cmd /read > /dev/null 2>&1
+check "a room sees how far you have read"                "SAY bob -r readroom --history --cmd /seen 2>/dev/null | grep -q 'Seen by .*carol'"
+SAY dave -r readroom --cmd '/seenmarks off' --history --cmd /read > /dev/null 2>&1
+SAY alice -r readroom --history --cmd /export\ json\ $T/export.json > /dev/null 2>&1
+check "a conversation exports to JSON"                    "grep -q 'before 1' $T/export.json && grep -q '\"messages\"' $T/export.json && { ! command -v python3 >/dev/null || python3 -c 'import json,sys; json.load(open(sys.argv[1]))' $T/export.json; }"
+SAY alice -r readroom --history --cmd /export\ html\ $T/export.html > /dev/null 2>&1
+check "and to HTML"                                       "grep -q '<!DOCTYPE html>' $T/export.html && grep -q 'before 1' $T/export.html"
+check "a key change is kept in the key history"           "SAY carol -r general --cmd '/keys bob' 2>/dev/null | grep -q 'bob: key .* noticed'"
+
 echo "== presence"
 check "--who shows who is online"                         "SAY eve --who -r general 2>/dev/null | grep -qx 'bob'"
 
@@ -417,6 +430,23 @@ SAY alice -r general "and back the other way" > /dev/null 2>&1
 check "and the other way round"                           "waitfor $T/frank.out '^msg\t#general\talice\tok\t\w+\t\tand back the other way' 6"
 WMQTT_PASSWORD=x $BIN/wmqtt-say -p $PB -u frank --dir $T/id-frank2 -n frank -r general --claim-name --listen --for 2 > /dev/null 2>&1
 check "on a broker without rules, names are not vouched for" "! $BIN/wmqtt-say -p $PB --dir $T/id-fresh2 -n fresh2 -r general --cmd '/whois frank' 2>/dev/null | grep -q account"
+
+echo "== lines typed during an outage"
+PO=$((P + 3))
+printf 'listener %s 127.0.0.1\nallow_anonymous true\n' $PO > $T/off.conf
+mosquitto -c $T/off.conf > $T/off.log 2>&1 & OFFPID=$!; PIDS+=($OFFPID)
+sleep 1
+stdbuf -oL $BIN/wmqtt-say -p $PO --dir $T/id-olga -n olga -r general --listen --raw --for 40 > $T/olga.out 2>&1 & PIDS+=($!)
+sleep 1.5
+{ echo "before the outage"; sleep 3; echo "typed during the outage"; sleep 1; echo "also during it"; } |
+	$BIN/wmqtt-say -p $PO --dir $T/id-oscar -n oscar -r general > $T/oscar.out 2>&1 & OSCAR=$!; PIDS+=($OSCAR)
+sleep 1.5
+kill $OFFPID; wait $OFFPID 2>/dev/null
+sleep 4
+bg mosquitto -c $T/off.conf > $T/off2.log 2>&1
+check "they go out once the broker is back"              "waitfor $T/olga.out 'typed during the outage' 30 && waitfor $T/olga.out 'also during it' 5"
+check "in the order they were typed"                     "grep -n 'outage\|also during' $T/olga.out | head -3 | tr '\n' ' ' | grep -qP 'before the outage.*typed during the outage.*also during it'"
+check "and wmqtt-say counts them delivered"              "wait $OSCAR"
 
 echo
 echo "$PASS passed, $FAIL failed"

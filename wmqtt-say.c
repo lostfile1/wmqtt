@@ -87,6 +87,18 @@ static int isAcked(void)
 	return !m || m->acked != 0 || connState != 2;
 }
 
+/* answered by the broker either way, also after a reconnect resent it */
+static int answered(void)
+{
+	Msg *m = pendingMsg();
+	return !m || m->acked != 0 || (!wantConn && connState == 0);
+}
+
+static int outboxEmpty(void)
+{
+	return wq_waiting() == 0 || (!wantConn && connState == 0);	/* or the broker refused us: no point waiting */
+}
+
 static void setPending(Msg *m)
 {
 	scopy(pendingMid, sizeof pendingMid, m ? m->mid : "");
@@ -476,6 +488,8 @@ int main(int argc, char **argv)
 		sending = 1;
 		setPending(wq_send(c, NULL, replyTo, text, (int)strlen(text), NULL, burn, text, 0));
 		sending = 0;
+		if (wq_waiting())	/* the connection dropped: it waits, give it a minute */
+			run(60, outboxEmpty);
 		run(10, isAcked);
 		Msg *m = pendingMsg();
 		if (m && m->acked < 0) {
@@ -495,13 +509,29 @@ int main(int argc, char **argv)
 				continue;
 			for (int wait; (wait = wq_rate_wait()) > 0; )	/* two lines a second: the pace everyone's client accepts */
 				run(wait / 1000.0 + 0.02, NULL);
+			run(0.05, NULL);	/* notice a connection that dropped while we waited for this line */
 			sending = 1;
 			setPending(wq_send(c, NULL, replyTo, line, (int)strlen(line), NULL, burn, line, 0));
 			sending = 0;
-			run(10, isAcked);
 			Msg *m = pendingMsg();
+			if (m && m->waiting)	/* the connection is down: it goes out when it is back */
+				continue;
+			run(10, isAcked);
+			m = pendingMsg();
+			if (m && !m->acked && connState != 2) {	/* sent just as the line went down: it is resent on reconnect */
+				run(60, answered);
+				m = pendingMsg();
+			}
 			if (!m || m->acked <= 0)
 				rc = 3;
+		}
+		if (wq_waiting()) {	/* lines typed during an outage: give the connection a minute */
+			run(60, outboxEmpty);
+			run(2, NULL);
+			if (wq_waiting()) {
+				fprintf(stderr, "wmqtt-say: %d lines are still waiting for a connection\n", wq_waiting());
+				rc = 3;
+			}
 		}
 		if (rc == 3)
 			fprintf(stderr, "wmqtt-say: some lines were not delivered\n");

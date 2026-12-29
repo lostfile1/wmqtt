@@ -278,9 +278,10 @@ static void unbanExpired(struct mosquitto *m, const char *json)
 		const char *next = strstr(u + 12, "\"username\":\"");
 		char user[40];
 		snprintf(user, sizeof user, "%.*s", (int)strcspn(u + 12, "\""), u + 12);
-		const char *d = strstr(u, "\"textdescription\":\"wmqtt-ban until=");
+		static const char mark[] = "\"textdescription\":\"wmqtt-ban until=";
+		const char *d = strstr(u, mark);
 		if (d && (!next || d < next) && nameOk(user)) {
-			long until = atol(d + 36);
+			long until = atol(d + strlen(mark));
 			if (until > 0 && until <= now) {
 				char cmd[400];
 				snprintf(cmd, sizeof cmd, "{\"commands\":[{\"command\":\"enableClient\",\"username\":\"%s\"},"

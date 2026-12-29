@@ -1,3 +1,21 @@
+wmqtt (0.9) unstable; urgency=medium
+
+  * First-run guide in the window client.
+  * Spell checking with hunspell (loaded at run time), with suggestions and
+    your own word list.
+  * Save a conversation as text, HTML or JSON (/export, Room menu).
+  * Lines typed while the connection is down wait and go out once it is
+    back; wmqtt-say waits for them.
+  * "Seen by" in rooms, signed and retained, with an opt-out.
+  * A history of key changes (/keys, People menu) and a warning panel.
+  * Archive browser by day; wmqtt-archive answers a date range.
+  * Unit tests for the core (make check).
+  * Fix: timed bans were lifted at the next check (the expiry time was read
+    without its first digit), in wmqtt-signup and wmqtt-admin.
+  * Fix: pop-up lists in panels did not open.
+
+ -- lostfile1 <lostfile1@users.noreply.github.com>  Tue, 29 Dec 2026 12:00:00 -0500
+
 wmqtt (0.8.1) unstable; urgency=medium
 
   * The flood guard only counts messages its sender really signed, each once

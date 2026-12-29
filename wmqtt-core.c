@@ -33,6 +33,7 @@
 #include "wmqtt-core.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <dirent.h>
 #include <limits.h>
 #include <poll.h>
@@ -50,7 +51,7 @@
 
 #define SEQ_WILL 2000000000L	/* the Last Will sorts after every live presence of its connection */
 
-enum { SUB_PRESENCE = 1, SUB_META, SUB_TYPING, SUB_INBOX, SUB_ROOMMSG, SUB_PIN, SUB_MOD, SUB_LOCK, SUB_NAME, SUB_PROFILE, SUB_REPORT, SUB_STICKER, SUB_AVATAR, SUB_READ };
+enum { SUB_PRESENCE = 1, SUB_META, SUB_TYPING, SUB_INBOX, SUB_ROOMMSG, SUB_PIN, SUB_MOD, SUB_LOCK, SUB_NAME, SUB_PROFILE, SUB_REPORT, SUB_STICKER, SUB_AVATAR, SUB_READ, SUB_SEEN };
 
 WqHooks wq_hooks;
 void (*wq_log)(struct mosquitto *, void *, int, const char *);
@@ -61,7 +62,7 @@ char statusExtra[96];
 int wq_keep_history = 1, wq_want_history = 1, wq_quiet;
 char myDevice[12], wq_device_tag[8];
 char myNote[100];
-int wq_share_rooms = 1, wq_claim_name = 1, wq_names_enforced;
+int wq_share_rooms = 1, wq_claim_name = 1, wq_names_enforced, wq_share_seen = 1;
 struct mosquitto *mosq;
 Peer peers[256];
 int npeers;
@@ -94,6 +95,9 @@ static int nSubMids;
 static unsigned char readKey[32];
 static int reportSubMid;
 static void pubRead(Conv *c);
+static void pubSeen(Conv *c, time_t upto);
+static void keyHistAdd(const char *nick, const char *olduid, const char *newuid, const char *what);
+static const char *knownUid(const char *nick);
 static void countUnread(Conv *c);
 static int isIgnored(const char *uid);
 static int flooding(const char *uid, const char *nick, Conv *c);
@@ -1019,6 +1023,7 @@ static int knownCheck(const char *nick, const char *uid)
 			return 1;
 		for (int i = 0; i < nknown; i++)
 			if (!strcasecmp(known[i].nick, nick) && strcmp(known[i].uid, uid)) {
+				keyHistAdd(nick, known[i].uid, uid, "account");
 				scopy(known[i].uid, sizeof known[0].uid, uid);
 				known[i].verified = 0;
 				knownSave();
@@ -1034,6 +1039,14 @@ static int knownCheck(const char *nick, const char *uid)
 		knownSave();
 	}
 	return 0;
+}
+
+static const char *knownUid(const char *nick)
+{
+	for (int i = 0; i < nknown; i++)
+		if (!strcasecmp(known[i].nick, nick))
+			return known[i].uid;
+	return "";
 }
 
 static void knownSet(const char *nick, const char *uid)
@@ -1581,6 +1594,8 @@ static void historyLoad(Conv *c)
 			c->m[j] = c->m[j - 1];
 		c->m[j] = t;
 	}
+	if (total > HISTORY_LOAD * 2 && c->n)	/* the file has more, further back than what is loaded */
+		c->histFrom = c->m[0].ts;
 }
 
 Conv *wq_find(const char *key)
@@ -1648,13 +1663,22 @@ void wq_seen(Conv *c)
 		c->unread = 0;
 		lists();
 	}
-	if (c)
+	if (c) {
 		pubRead(c);	/* our other computers stop counting it unread too */
+		time_t last = 0;
+		for (int i = c->n - 1; i >= 0 && !last; i--)
+			if (!c->m[i].sys && !c->m[i].waiting)
+				last = c->m[i].ts;
+		pubSeen(c, last);	/* and the room sees how far we have read */
+	}
 }
 
 static Msg *addMsg(Conv *c, const char *uid, const char *nick, const char *text, int mine, int sys, time_t burnAt,
 		   const char *mid, int trust, const char *ref, time_t ts, int live)
 {
+	/* a replay older than anything loaded (browsing the archive) may already be in
+	 * the history file further back: shown, not written again */
+	int older = !live && ts && c->histFrom && ts < c->histFrom;
 	Msg *m = pushMsg(c);
 	scopy(m->mid, sizeof m->mid, mid);
 	scopy(m->ref, sizeof m->ref, ref);
@@ -1673,7 +1697,7 @@ static Msg *addMsg(Conv *c, const char *uid, const char *nick, const char *text,
 	m->sys = sys;
 	m->burnAt = burnAt;
 	m->acked = live ? 0 : 1;
-	if (!sys && !burnAt && !noHist)
+	if (!sys && !burnAt && !noHist && !older)
 		histWrite(c, (long)m->ts, uid, nick, mine | trust << 1 | addPoll << 4, mid, NULL, ref, text);
 	if (!live) {	/* a replay from an archive: slot it in by time */
 		Msg t = *m;
@@ -1785,17 +1809,17 @@ static int sub(const char *filter, int qos, int opts, int id)
 
 static void subRoom(Conv *c, int on)
 {
-	static const char *leaf[] = { "msg", "pin", "typing/+", "mod", "lock", "sticker/+" };
-	static const int ids[] = { SUB_ROOMMSG, SUB_PIN, SUB_TYPING, SUB_MOD, SUB_LOCK, SUB_STICKER };
+	static const char *leaf[] = { "msg", "pin", "typing/+", "mod", "lock", "sticker/+", "seen/+" };
+	static const int ids[] = { SUB_ROOMMSG, SUB_PIN, SUB_TYPING, SUB_MOD, SUB_LOCK, SUB_STICKER, SUB_SEEN };
 	char t[200];
-	for (int i = 0; i < 6; i++) {
+	for (int i = 0; i < 7; i++) {
 		snprintf(t, sizeof t, "%s/room/%s/%s", base, c->name, leaf[i]);
 		if (!on) {
 			mosquitto_unsubscribe_v5(mosq, NULL, t, NULL);
 			continue;
 		}
 		/* No Local: the broker does not echo our own lines back to us */
-		int opts = i == 1 || i == 4 || i == 5 ? MQTT_SUB_OPT_SEND_RETAIN_ALWAYS : MQTT_SUB_OPT_NO_LOCAL | MQTT_SUB_OPT_SEND_RETAIN_NEVER;
+		int opts = i == 1 || i == 4 || i == 5 || i == 6 ? MQTT_SUB_OPT_SEND_RETAIN_ALWAYS : MQTT_SUB_OPT_NO_LOCAL | MQTT_SUB_OPT_SEND_RETAIN_NEVER;
 		int mid = sub(t, i == 2 ? 0 : 1, opts, ids[i]);
 		if (i == 0) {	/* remember it: a refusal means the room is private */
 			subMids[nSubMids % 64].mid = mid;
@@ -1928,23 +1952,39 @@ void wq_set_pin(Conv *c, const char *text)
 
 /* Ask for what a room said since our last line.  Archive services listen on
  * a shared subscription, so exactly one of them answers each request. */
-static void requestHistory(Conv *c)
+static int requestRange(Conv *c, long since, long until)
 {
-	char t[200], rt[200], since[24];
-	long last = 0;
-	if (connState != 2 || !c->isRoom || !c->joined || c->denied || !wq_want_history)
-		return;
-	for (int i = c->n - 1; i >= 0 && !last; i--)
-		if (!c->m[i].sys)
-			last = (long)c->m[i].ts;
+	char t[200], rt[200], num[24];
+	if (connState != 2 || !c->isRoom || !c->joined || c->denied)
+		return 0;
 	mosquitto_property *p = idProps(NULL);
-	snprintf(since, sizeof since, "%ld", last);
-	mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, "since", since);
+	snprintf(num, sizeof num, "%ld", since);
+	mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, "since", num);
+	if (until) {	/* archives before 0.9 ignore it and send the newest lines since then */
+		snprintf(num, sizeof num, "%ld", until);
+		mosquitto_property_add_string_pair(&p, MQTT_PROP_USER_PROPERTY, "until", num);
+	}
 	snprintf(rt, sizeof rt, "%s/user/%s/hist", base, myUid);
 	mosquitto_property_add_string(&p, MQTT_PROP_RESPONSE_TOPIC, rt);
 	mosquitto_property_add_int32(&p, MQTT_PROP_MESSAGE_EXPIRY_INTERVAL, 30);
 	snprintf(t, sizeof t, "%s/svc/history", base);
-	pub(t, c->name, 1, 0, p, NULL, 0);
+	return pub(t, c->name, 1, 0, p, NULL, 0) == 0;
+}
+
+static void requestHistory(Conv *c)
+{
+	long last = 0;
+	if (!wq_want_history)
+		return;
+	for (int i = c->n - 1; i >= 0 && !last; i--)
+		if (!c->m[i].sys)
+			last = (long)c->m[i].ts;
+	requestRange(c, last, 0);
+}
+
+int wq_request_range(Conv *c, time_t since, time_t until)
+{
+	return c ? requestRange(c, (long)since, (long)until) : 0;
 }
 
 /* ------------------------------------------------------------ receiving */
@@ -2492,6 +2532,8 @@ static void onPresence(const struct mosquitto_message *msg, const Hdr *h, const 
 	scopy(p->xk, sizeof p->xk, h->xk);
 	int clash = knownCheck(p->nick, p->uid);
 	if (clash && !p->clash)
+		keyHistAdd(p->nick, knownUid(p->nick), p->uid, "seen");
+	if (clash && !p->clash)
 		wq_sys(cur, knownWasVerified(p->nick)
 		       ? "WARNING: someone is using the name %s with a different key than the one you verified. Do not trust them until you have checked with %s in person. /trust %s accepts the new key."
 		       : "Careful: someone new is using the name %s with a different key. /trust %s accepts the new key.%s",
@@ -3015,6 +3057,331 @@ static void onRead(const struct mosquitto_message *msg)
 	}
 }
 
+/* ---- the outbox: lines typed while the connection is down wait here, shown as
+ * waiting, and go out in order, at the usual pace, once it is back */
+
+typedef struct {
+	char conv[80], mid[24], ref[24];
+	char *data;
+	int len, burn;
+} Outgoing;
+static Outgoing outbox[100];
+static int nout;
+static char presetMid[24];	/* sendItem uses this id instead of a new one */
+
+int wq_waiting(void)
+{
+	return nout;
+}
+
+static Msg *findMine(Conv *c, const char *mid)
+{
+	for (int i = c->n - 1; i >= 0; i--)
+		if (c->m[i].mine && !strcmp(c->m[i].mid, mid))
+			return &c->m[i];
+	return NULL;
+}
+
+static int sendItem(Conv *c, const char *op, const char *ref, const void *data, int dlen, const Hdr *fx, int burn, int asMod,
+		    char mid[24], int *pmid);
+
+static void outboxPump(void)
+{
+	while (nout && connState == 2) {
+		rateRefill();
+		if (rateTokens < 0.999)
+			return;
+		Outgoing o = outbox[0];
+		Conv *c = wq_find(o.conv);
+		Msg *m = c ? findMine(c, o.mid) : NULL;
+		char mid[24];
+		int pmid = 0, rc;
+		if (c && m) {
+			scopy(presetMid, sizeof presetMid, o.mid);
+			rc = sendItem(c, "", o.ref, o.data, o.len, NULL, o.burn, 0, mid, &pmid);
+			presetMid[0] = 0;
+			if (rc == MOSQ_ERR_NO_CONN)
+				return;	/* down again: it stays first in line */
+			rateTokens -= 1;
+			m->waiting = 0;
+			m->pubmid = pmid;
+			if (rc)
+				m->acked = -1;
+			changed(c);
+		}
+		free(o.data);
+		memmove(outbox, outbox + 1, (size_t)--nout * sizeof outbox[0]);
+	}
+}
+
+static Msg *outboxAdd(Conv *c, const char *ref, const void *data, int len, int burn, const char *shown)
+{
+	if (nout == (int)(sizeof outbox / sizeof outbox[0])) {
+		wq_sys(c, "Not connected, and %d lines are already waiting: this one was not kept.", nout);
+		return NULL;
+	}
+	Outgoing *o = &outbox[nout];
+	memset(o, 0, sizeof *o);
+	o->data = malloc((size_t)len + 1);
+	if (!o->data)
+		return NULL;
+	scopy(o->conv, sizeof o->conv, c->key);
+	scopy(o->ref, sizeof o->ref, ref);
+	randhex(o->mid, 6);
+	memcpy(o->data, data, (size_t)len);
+	o->data[len] = 0;
+	o->len = len;
+	o->burn = burn;
+	nout++;
+	Msg *m = addMsg(c, myUid, myNick, shown ? shown : o->data, 1, 0, burn ? time(NULL) + burn : 0, o->mid, 0, ref, 0, 1);
+	m->waiting = 1;
+	changed(c);
+	return m;
+}
+
+/* ---- seen marks: how far each person has read in a room, signed and retained
+ * on room/<r>/seen/<uid> so newcomers see them too.  wq_share_seen=0 keeps ours to us. */
+
+static void pubSeen(Conv *c, time_t upto)
+{
+	if (!wq_share_seen || !c->isRoom || !c->joined || connState != 2 || upto <= c->seenSent)
+		return;
+	char t[200], body[24];
+	snprintf(body, sizeof body, "%ld", (long)upto);
+	snprintf(t, sizeof t, "%s/room/%s/seen/%s", base, c->name, myUid);
+	mosquitto_property *p = idProps(NULL);
+	signProps(&p, "seen", c->key, NULL, NULL, "", body, (int)strlen(body));
+	if (!pubn(t, body, (int)strlen(body), 1, 1, p, NULL, 0))
+		c->seenSent = upto;
+}
+
+static void onSeen(Conv *c, const char *uid, const struct mosquitto_message *msg, const Hdr *h)
+{
+	char u[20], body[24];
+	int stale;
+	if (!msg->payloadlen || msg->payloadlen >= (int)sizeof body)
+		return;
+	uidOf(h->pk, u);
+	if (strcmp(u, uid) || checkSender(h, "seen", c->key, "", msg->payload, msg->payloadlen, &stale) == TRUST_UNSIGNED)
+		return;
+	memcpy(body, msg->payload, (size_t)msg->payloadlen);
+	body[msg->payloadlen] = 0;
+	time_t ts = (time_t)atol(body);
+	if (ts <= 0 || ts > time(NULL) + 300)
+		return;
+	int i;
+	for (i = 0; i < c->nseenBy && strcmp(c->seenBy[i].uid, uid); i++)
+		;
+	if (i == c->nseenBy) {
+		if (c->nseenBy == (int)(sizeof c->seenBy / sizeof c->seenBy[0]))
+			return;
+		c->nseenBy++;
+		scopy(c->seenBy[i].uid, sizeof c->seenBy[i].uid, uid);
+		c->seenBy[i].ts = 0;
+		c->seenBy[i].nick[0] = 0;
+	}
+	if (*h->nick)	/* signed with it: names people who are not around now */
+		scopy(c->seenBy[i].nick, sizeof c->seenBy[i].nick, h->nick);
+	if (ts > c->seenBy[i].ts) {
+		c->seenBy[i].ts = ts;
+		changed(c);
+	}
+}
+
+int wq_seen_by(Conv *c, const Msg *m, char *out, size_t n)
+{
+	int count = 0;
+	if (n)
+		out[0] = 0;
+	if (!c || !m || !c->isRoom)
+		return 0;
+	for (int i = 0; i < c->nseenBy; i++) {
+		if (!strcmp(c->seenBy[i].uid, myUid) || c->seenBy[i].ts < m->ts || !strcmp(c->seenBy[i].uid, m->uid))
+			continue;
+		Peer *p = wq_peer(c->seenBy[i].uid);
+		const char *nick = p && *p->nick ? p->nick : c->seenBy[i].nick;
+		if (!*nick || isIgnored(c->seenBy[i].uid))
+			continue;
+		if (count < 6)
+			snprintf(out + strlen(out), n - strlen(out), "%s%s", count ? ", " : "", nick);
+		count++;
+	}
+	if (count > 6)
+		snprintf(out + strlen(out), n - strlen(out), " and %d more", count - 6);
+	return count;
+}
+
+/* ---- the history of key changes: when a name turned up with another key, and
+ * what was done about it, kept per space in "keyhistory" */
+
+static void keyHistPath(char *p, size_t n)
+{
+	char d[500];
+	spaceDir(d, sizeof d);
+	snprintf(p, n, "%s/keyhistory", d);
+}
+
+static void keyHistAdd(const char *nick, const char *olduid, const char *newuid, const char *what)
+{
+	char path[600], line[200];
+	size_t len = 0;
+	keyHistPath(path, sizeof path);
+	unsigned char *buf = loadFile(path, &len, NULL);
+	snprintf(line, sizeof line, "%ld\t%s\t%s\t%s\t%s\n", (long)time(NULL), nick, *olduid ? olduid : "-", newuid, what);
+	size_t keep = len > 60000 ? len - 60000 : 0;	/* the newest few hundred */
+	char *all = malloc(len - keep + strlen(line) + 1);
+	if (all) {
+		if (buf)
+			memcpy(all, (char *)buf + keep, len - keep);
+		memcpy(all + len - keep, line, strlen(line) + 1);
+		saveFile(path, all, strlen(all));
+		free(all);
+	}
+	free(buf);
+}
+
+int wq_key_history(const char *nick, char *out, size_t n)
+{
+	char path[600];
+	size_t len = 0;
+	int count = 0;
+	if (n)
+		out[0] = 0;
+	keyHistPath(path, sizeof path);
+	unsigned char *raw = loadFile(path, &len, NULL);
+	if (!raw)
+		return 0;
+	char *buf = malloc(len + 1);
+	if (!buf) {
+		free(raw);
+		return 0;
+	}
+	memcpy(buf, raw, len);
+	buf[len] = 0;
+	free(raw);
+	char *save = NULL;
+	for (char *l = strtok_r(buf, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
+		char nk[40], ou[20], nu[20], what[24], when[32];
+		long ts;
+		if (sscanf(l, "%ld\t%39[^\t]\t%19[^\t]\t%19[^\t]\t%23s", &ts, nk, ou, nu, what) != 5)
+			continue;
+		if (nick && *nick && strcasecmp(nk, nick))
+			continue;
+		time_t t = (time_t)ts;
+		strftime(when, sizeof when, "%Y-%m-%d %H:%M", localtime(&t));
+		snprintf(out + strlen(out), n - strlen(out), "%s  %s: key %.8s -> %.8s, %s\n", when, nk, ou, nu,
+			 !strcmp(what, "seen") ? "noticed" : !strcmp(what, "trusted") ? "you accepted it" :
+			 !strcmp(what, "account") ? "the broker's account for the name says so" :
+			 !strcmp(what, "verified") ? "you verified it" : what);
+		count++;
+	}
+	free(buf);
+	return count;
+}
+
+/* ---- export: a conversation to a file, for keeping or moving */
+
+static void jsonStr(FILE *f, const char *s)
+{
+	fputc('"', f);
+	for (; s && *s; s++) {
+		unsigned char ch = (unsigned char)*s;
+		if (ch == '"' || ch == '\\')
+			fprintf(f, "\\%c", ch);
+		else if (ch == '\n')
+			fputs("\\n", f);
+		else if (ch < 32)
+			fprintf(f, "\\u%04x", ch);
+		else
+			fputc(ch, f);
+	}
+	fputc('"', f);
+}
+
+static void htmlStr(FILE *f, const char *s)
+{
+	for (; s && *s; s++)
+		switch (*s) {
+		case '<': fputs("&lt;", f); break;
+		case '>': fputs("&gt;", f); break;
+		case '&': fputs("&amp;", f); break;
+		case '"': fputs("&quot;", f); break;
+		case '\n': fputs("<br>", f); break;
+		default: fputc(*s, f);
+		}
+}
+
+int wq_export(Conv *c, const char *path, const char *format)
+{
+	if (!c || !path || !*path)
+		return 0;
+	int json = format && !strcasecmp(format, "json"), html = format && !strcasecmp(format, "html");
+	FILE *f = fopen(path, "w");
+	if (!f)
+		return 0;
+	char when[32], title[120];
+	snprintf(title, sizeof title, "%s%s in %s", c->isRoom ? "#" : "", c->name, cfgSpace);
+	if (json) {
+		fputs("{\"conversation\":", f);
+		jsonStr(f, title);
+		fputs(",\"messages\":[\n", f);
+	} else if (html) {
+		fputs("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>", f);
+		htmlStr(f, title);
+		fputs("</title><style>body{font:14px sans-serif;max-width:50em;margin:2em auto}"
+		      ".t{color:#888;font-size:12px}.n{font-weight:bold}.s{color:#777;font-style:italic}</style></head><body>\n<h1>", f);
+		htmlStr(f, title);
+		fputs("</h1>\n", f);
+	} else
+		fprintf(f, "%s\n\n", title);
+	int first = 1;
+	for (int i = 0; i < c->n; i++) {
+		Msg *m = &c->m[i];
+		if (m->deleted || (m->sys && json))
+			continue;
+		time_t t = m->ts;
+		strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", localtime(&t));
+		const char *text = m->text ? m->text : "";
+		const char *who = m->mine ? myNick : m->nick;
+		if (json) {
+			fprintf(f, "%s{\"time\":%ld,\"id\":", first ? "" : ",\n", (long)m->ts);
+			jsonStr(f, m->mid);
+			fputs(",\"from\":", f);
+			jsonStr(f, who);
+			fputs(",\"uid\":", f);
+			jsonStr(f, m->mine ? myUid : m->uid);
+			if (*m->ref) {
+				fputs(",\"reply_to\":", f);
+				jsonStr(f, m->ref);
+			}
+			fputs(",\"text\":", f);
+			jsonStr(f, text);
+			if (m->file) {
+				fputs(",\"file\":", f);
+				jsonStr(f, m->file);
+			}
+			fprintf(f, ",\"edited\":%s,\"signed\":%s}", m->edited ? "true" : "false",
+				m->trust == TRUST_UNSIGNED ? "false" : "true");
+		} else if (html) {
+			fprintf(f, "<p%s><span class=t>%s</span> ", m->sys ? " class=s" : "", when);
+			if (!m->sys) {
+				fputs("<span class=n>", f);
+				htmlStr(f, who);
+				fputs("</span>: ", f);
+			}
+			htmlStr(f, text);
+			fputs("</p>\n", f);
+		} else
+			fprintf(f, "[%s] %s%s%s\n", when, m->sys ? "* " : who, m->sys ? "" : ": ", text);
+		first = 0;
+	}
+	if (json)
+		fputs("\n]}\n", f);
+	else if (html)
+		fputs("</body></html>\n", f);
+	return fclose(f) == 0;
+}
+
 /* ------------------------------------------------ account names and profiles
  *   B/name/<account>   retained, the uid that account's owner uses.  The broker
  *                      lets only that account publish there (wmqtt-signup
@@ -3386,6 +3753,8 @@ static void on_message(struct mosquitto *mq, void *o, const struct mosquitto_mes
 			sid = SUB_LOCK;
 		else if (nl >= 4 && !strcmp(lv[2], "sticker"))
 			sid = SUB_STICKER;
+		else if (nl >= 4 && !strcmp(lv[2], "seen"))
+			sid = SUB_SEEN;
 		else
 			sid = SUB_ROOMMSG;
 	}
@@ -3439,6 +3808,15 @@ static void on_message(struct mosquitto *mq, void *o, const struct mosquitto_mes
 		break;
 	case SUB_STICKER:
 		onPicture(msg, &h, 1, lv[1], lv[3]);
+		break;
+	case SUB_SEEN:
+		if (nl >= 4) {
+			char k[80];
+			snprintf(k, sizeof k, "#%s", lv[1]);
+			Conv *sc = wq_find(k);
+			if (sc)
+				onSeen(sc, lv[3], msg, &h);
+		}
 		break;
 	case SUB_AVATAR:
 		if (nl >= 2)
@@ -3895,6 +4273,8 @@ int wq_start(const char *host, int port, int tls, const char *cafile, const char
 void wq_loop(void)
 {
 	time_t now = time(NULL);
+	if (nout)
+		outboxPump();
 	if (now - lastMaint >= 60) {	/* rotate and destroy prekeys on schedule */
 		lastMaint = now;
 		if (*base && nrks && rkAdvance())	/* and forget locked rooms' old days */
@@ -4088,7 +4468,10 @@ static int sendItem(Conv *c, const char *op, const char *ref, const void *data, 
 		ctype = CT_DM;
 	}
 	const void *wire = ct ? (const void *)ct : data;
-	randhex(mid, 6);
+	if (*presetMid)	/* a waiting line keeps the id it was shown with */
+		scopy(mid, 24, presetMid);
+	else
+		randhex(mid, 6);
 	mosquitto_property *p = itemProps(mid, ctype, &x, ctx, op, ref, wire, len, burn, !*op && !x.parts);
 	if (c->isRoom) {
 		snprintf(t, sizeof t, "%s/room/%s/%s", base, c->name, asMod ? "mod" : "msg");
@@ -4151,6 +4534,8 @@ Msg *wq_send(Conv *c, const char *op, const char *ref, const void *data, int dle
 		}
 		rateTokens -= 1;
 	}
+	if (connState != 2 && !*op && !file && !asMod && data)	/* the connection is down: it waits */
+		return outboxAdd(c, ref, data, dlen, burn, shown);
 	Hdr fx;
 	memset(&fx, 0, sizeof fx);
 	if (file)
@@ -4721,7 +5106,8 @@ static const char *HELP =
 	"  /verify nick [yes]  /unverify nick  /lock  /invite nick  /rekey [nick...]  /holders  /devices\n"
 	"  /status [text]  /whois nick  /poll question | option | option...  /vote n [nick]  /thread [nick]\n"
 	"  /ignore nick  /unignore nick  /ignored  /report nick reason  /emoji  /sticker add|remove name [file]  /stickers  /avatar [file]\n"
-	"  /read (mark read on all your computers)  /unread";
+	"  /read (mark read on all your computers)  /unread  /seen (who read the last line)  /seenmarks on|off\n"
+	"  /export [txt|html|json] [file]  /keys [nick] (key changes seen)";
 
 int wq_command(Conv *c, const char *input)
 {
@@ -4836,12 +5222,66 @@ int wq_command(Conv *c, const char *input)
 			wq_sys(c, "%s is no longer marked as verified.", p->nick);
 		} else if (sp && !strcasecmp(sp + 1, "yes")) {
 			knownMarkVerified(p->nick, p->uid, 1);
+			keyHistAdd(p->nick, "", p->uid, "verified");
 			p->verified = 1;
 			wq_sys(c, "%s is verified. You will get a warning if their key ever changes.", p->nick);
 		} else
 			wq_sys(c, "Safety code for you and %s: %s\nCompare it with %s in person or on a call. If it is the same on both sides: /verify %s yes",
 			       p->nick, code, p->nick, p->nick);
 		lists();
+	} else if (!c && (!strcmp(line, "/export") || !strcmp(line, "/seen"))) {
+		wq_sys(NULL, "Open a conversation first.");
+	} else if (!strcmp(line, "/export")) {	/* /export [txt|html|json] [file] */
+		char fmt[8] = "txt", path[600] = "", *rest = arg;
+		if (!strncasecmp(rest, "html", 4) || !strncasecmp(rest, "json", 4) || !strncasecmp(rest, "txt", 3)) {
+			int l = !strncasecmp(rest, "txt", 3) ? 3 : 4;
+			if (!rest[l] || rest[l] == ' ') {
+				snprintf(fmt, sizeof fmt, "%.*s", l, rest);
+				rest += l;
+				while (*rest == ' ')
+					rest++;
+			}
+		}
+		if (*rest)
+			scopy(path, sizeof path, rest);
+		else {
+			const char *home = getenv("HOME");
+			snprintf(path, sizeof path, "%s/wmqtt-%s-%s.%s", home ? home : ".", cfgSpace, c->name, fmt);
+		}
+		for (char *q = fmt; *q; q++)
+			*q = (char)tolower((unsigned char)*q);
+		if (wq_export(c, path, fmt))
+			wq_sys(c, "Saved this conversation to %s", path);
+		else
+			wq_sys(c, "Could not write %s: %s", path, strerror(errno));
+	} else if (!strcmp(line, "/keys")) {	/* /keys [nick]: key changes seen */
+		char out[4000];
+		int n = wq_key_history(arg, out, sizeof out);
+		if (!n)
+			wq_sys(c, *arg ? "No key changes seen for %s." : "No key changes seen.%s", *arg ? arg : "");
+		else {
+			size_t l = strlen(out);
+			if (l && out[l - 1] == '\n')
+				out[l - 1] = 0;
+			wq_sys(c, "Key changes%s%s:\n%s", *arg ? " for " : "", arg, out);
+		}
+	} else if (!strcmp(line, "/seen")) {	/* who has read the last line here */
+		char who[400];
+		Msg *last = NULL;
+		for (int i = c->n - 1; i >= 0 && !last; i--)
+			if (!c->m[i].sys)
+				last = &c->m[i];
+		if (!c->isRoom)
+			wq_sys(c, "Direct messages show delivery and reading as receipts.");
+		else if (!last || !wq_seen_by(c, last, who, sizeof who))
+			wq_sys(c, "Nobody has said they read the last line yet.");
+		else
+			wq_sys(c, "Seen by %s.", who);
+	} else if (!strcmp(line, "/seenmarks")) {	/* on|off: tell rooms how far we read */
+		if (!strcasecmp(arg, "on") || !strcasecmp(arg, "off"))
+			wq_share_seen = !strcasecmp(arg, "on");
+		wq_sys(c, wq_share_seen ? "Rooms see how far you have read (/seenmarks off to stop)." :
+		       "Rooms do not see how far you have read (/seenmarks on to share it).");
 	} else if (!strcmp(line, "/rooms")) {	/* the room directory */
 		WqRoomInfo ri[160];
 		int n = wq_directory(ri, 160);
@@ -4990,6 +5430,7 @@ int wq_command(Conv *c, const char *input)
 			wq_sys(c, "Nobody is using the name %s with an unexpected key.", arg);
 			return 1;
 		}
+		keyHistAdd(p->nick, knownUid(p->nick), p->uid, "trusted");
 		knownSet(p->nick, p->uid);
 		for (int i = 0; i < npeers; i++)
 			if (!strcasecmp(peers[i].nick, arg))

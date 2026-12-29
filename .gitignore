@@ -17,3 +17,4 @@ wmqtt-bot
 wmqtt-status
 wmqtt-dock
 po/*.mo
+tests/unit

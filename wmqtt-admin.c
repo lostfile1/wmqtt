@@ -115,9 +115,10 @@ static void on_message(struct mosquitto *m, void *o, const struct mosquitto_mess
 			char *next = strstr(u + 12, "\"username\":\"");
 			char user[64];
 			snprintf(user, sizeof user, "%.*s", (int)strcspn(u + 12, "\""), u + 12);
-			char *d = strstr(u, "\"textdescription\":\"wmqtt-ban until=");
+			static const char mark[] = "\"textdescription\":\"wmqtt-ban until=";
+			char *d = strstr(u, mark);
 			if (d && (!next || d < next) && userOk(user)) {
-				long until = atol(d + 36);
+				long until = atol(d + strlen(mark));
 				char *r = strstr(d, "reason=");
 				char why[120] = "";
 				if (r && (!next || r < next))

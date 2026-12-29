@@ -1,7 +1,7 @@
 # Maintainer: lostfile1 <lostfile1@users.noreply.github.com>
 pkgbase=wmqtt
 pkgname=(wmqtt wmqtt-server)
-pkgver=0.8.1
+pkgver=0.9
 pkgrel=1
 pkgdesc="MQTT 5 chat for the Window Maker desktop"
 arch=(x86_64 aarch64)
@@ -29,6 +29,7 @@ package_wmqtt() {
 		'pipewire: pw-play for sound effects'
 		'alsa-utils: aplay for sound effects'
 		'libnotify: desktop notifications'
+		'hunspell: spell checking (with a dictionary such as hunspell-en_us)'
 		'zack: speaking lines aloud and the voice bot (github.com/lostfile1/zack)'
 		'opus-tools: smaller voice notes'
 		'xdg-utils: opening links'
